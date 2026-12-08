@@ -209,7 +209,7 @@ def translated_page(paper_id: str, page: int, target_lang: str = "zh-CN") -> lis
 @router.post("/{paper_id}/references/rebuild")
 def rebuild_references(paper_id: str) -> dict:
     from app.models.schemas import ParsedPaper
-    from app.services.document_structure import recover_references
+    from app.services.document_structure import recover_metadata, recover_references
     from app.services.indexing import index_paper
     from app.services.ingestion import ensure_not_parsing
 
@@ -219,6 +219,7 @@ def rebuild_references(paper_id: str) -> dict:
         pages=paper.pages, blocks=paper.blocks, references=paper.references, metadata=paper.metadata
     )
     recover_references(parsed)
+    recover_metadata(parsed, paper.filename)
     parsed.metadata["references_version"] = "0.4"
     updated = paper_store.update(
         paper_id, blocks=parsed.blocks, references=parsed.references, metadata=parsed.metadata

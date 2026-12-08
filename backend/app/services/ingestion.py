@@ -202,6 +202,9 @@ async def _parse_paper(job_id: str, paper_id: str, path: Path, paper: Paper) -> 
         from app.services.document_enrichment import enrich_document
 
         parsed = await enrich_document(path, parsed, progress)
+        from app.services.document_structure import recover_metadata
+
+        recover_metadata(parsed, paper.filename)
         parsed.metadata["parser_version"] = "0.4"
         meta_title = " ".join(str(parsed.metadata.get("title") or "").split())
         title = (

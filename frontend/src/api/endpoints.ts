@@ -62,7 +62,7 @@ export const api = {
   paperDiff: (newId: string, oldId: string) =>
     apiFetch<VersionDiffResponse>(`/papers/${newId}/diff/${oldId}`),
   deletePaper: (paperId: string) =>
-    apiFetch<{ deleted: boolean }>(`/papers/${paperId}`, { method: 'DELETE' }),
+    apiFetch<{ deleted: boolean }>(`/papers/${paperId}/delete`, { method: 'POST' }),
   paperFileUrl: (paperId: string) => `${API_BASE}/papers/${paperId}/file`,
 
   ask: (question: string, paperIds: string[], topK = 6) =>
@@ -123,7 +123,7 @@ export const api = {
   subscribeTopic: (userId: string, query: string, intervalHours: number) =>
     apiFetch<TopicSubscription>('/discovery/subscriptions', { method: 'POST', body: JSON.stringify({ user_id: userId, query, interval_hours: intervalHours }) }),
   refreshTopic: (id: string, userId: string) => apiFetch<TopicSubscription>(`/discovery/subscriptions/${id}/refresh?user_id=${userId}`, { method: 'POST' }),
-  deleteTopic: (id: string, userId: string) => apiFetch(`/discovery/subscriptions/${id}?user_id=${userId}`, { method: 'DELETE' }),
+  deleteTopic: (id: string, userId: string) => apiFetch(`/discovery/subscriptions/${id}/cancel?user_id=${userId}`, { method: 'POST' }),
   resolveReferences: (paperId: string) => apiFetch<{ items: ReferenceResolution[]; filtered_without_body_evidence: number }>(`/discovery/references/${paperId}/resolve`, { method: 'POST' }),
   importDiscovery: (hit: DiscoveryHit) => apiFetch<{ summary: string; paper_id: string }>('/discovery/import', { method: 'POST', body: JSON.stringify({ title: hit.title, arxiv_id: hit.arxiv_id }) }),
 

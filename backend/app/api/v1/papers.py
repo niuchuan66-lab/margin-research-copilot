@@ -122,6 +122,7 @@ def parse_status(paper_id: str) -> ParseJobResponse:
 
 
 @router.delete("/{paper_id}")
+@router.post("/{paper_id}/delete")
 def delete_paper(paper_id: str) -> dict[str, bool]:
     paper = paper_store.get(paper_id)
     if paper is None:

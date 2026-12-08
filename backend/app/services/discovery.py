@@ -26,9 +26,12 @@ async def search(query: str, source: str = "arxiv", limit: int = 10) -> list[Dis
     return await search_arxiv(query, limit)
 
 
-async def search_arxiv(query: str, limit: int = 10, *, newest: bool = False) -> list[DiscoveryHit]:
+async def search_arxiv(
+    query: str, limit: int = 10, *, newest: bool = False, title_only: bool = False
+) -> list[DiscoveryHit]:
+    phrase = query.replace('"', " ").strip().rstrip(".")
     params = {
-        "search_query": f"all:{query}",
+        "search_query": f'ti:"{phrase}"' if title_only else f"all:{query}",
         "start": 0,
         "max_results": limit,
         "sortBy": "submittedDate" if newest else "relevance",

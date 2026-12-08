@@ -125,7 +125,7 @@ async def _resolve_target(args: ArxivDownloadArgs, question: str) -> tuple[str |
         return cleaned, hit
     if args.title:
         try:
-            hits = await search_arxiv(args.title, 3)
+            hits = await search_arxiv(args.title, 3, title_only=True)
         except Exception as exc:
             logger.warning("arxiv title search failed: %s", exc)
             return None, None

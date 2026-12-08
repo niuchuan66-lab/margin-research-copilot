@@ -1,6 +1,21 @@
 from app.models.schemas import Block, BlockKind, ParsedPaper
 from app.services.document_enrichment import apply_page, select_pages
-from app.services.document_structure import recover_references
+from app.services.document_structure import recover_metadata, recover_references
+
+
+def test_missing_dates_use_identifiers_or_publication_lines_not_cited_years():
+    parsed = ParsedPaper(pages=1, blocks=[Block(id="b", page=1, text="Prior work in 2015.")])
+    recover_metadata(parsed)
+    assert "year" not in parsed.metadata
+    recover_metadata(parsed, "1706.03762v7.pdf")
+    assert parsed.metadata["year"] == 2017
+    assert parsed.metadata["arxiv_id"] == "1706.03762"
+    parsed = ParsedPaper(
+        pages=1, blocks=[Block(id="b", page=1, text="Proceedings of NAACL-HLT 2019, pages 1–4")]
+    )
+    recover_metadata(parsed)
+    assert parsed.metadata["year"] == 2019
+    assert parsed.metadata["year_source"] == "printed_publication_line"
 
 
 def test_scanned_references_recover_continuations_and_anchors():

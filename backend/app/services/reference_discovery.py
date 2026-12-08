@@ -91,7 +91,7 @@ async def resolve_references(paper, limit=5, require_evidence=True):
     async def resolve(row):
         async with semaphore:
             try:
-                hits = await search_arxiv(row["title"] or row["raw"][:200], 3)
+                hits = await search_arxiv(row["title"] or row["raw"][:200], 3, title_only=True)
             except Exception:
                 return {**row, "status": "unavailable", "hit": None}
             ranked = sorted(

@@ -76,6 +76,7 @@ async def refresh(subscription_id: str, user_id: str):
 
 
 @router.delete("/subscriptions/{subscription_id}")
+@router.post("/subscriptions/{subscription_id}/cancel")
 def unsubscribe(subscription_id: str, user_id: str):
     item = state().get("subscriptions", subscription_id)
     if item is None or item["user_id"] != user_id:

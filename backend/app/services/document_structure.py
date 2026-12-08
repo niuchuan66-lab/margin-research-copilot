@@ -14,6 +14,28 @@ _DOI = re.compile(r"10\.\d{4,9}/[^\s<>]+", re.I)
 _ARXIV = re.compile(r"(?:ar\s*xiv\s*:?\s*)(\d{4}\.\d{4,5})(?:v\d+)?", re.I)
 
 
+def recover_metadata(parsed: ParsedPaper, filename: str = "") -> None:
+    """Fill missing dates from an identifier or an explicit publication line."""
+    first_page = "\n".join(b.text for b in parsed.blocks if b.page == 1)
+    match = re.fullmatch(r"(\d{4}\.\d{4,5})(?:v\d+)?(?:_img)?\.pdf", filename, re.I)
+    stamp = _ARXIV.search(first_page)
+    identifier = match.group(1) if match else stamp.group(1) if stamp else None
+    if identifier and 1 <= int(identifier[2:4]) <= 12:
+        parsed.metadata.setdefault("arxiv_id", identifier)
+        if not parsed.metadata.get("year"):
+            parsed.metadata.update(year=2000 + int(identifier[:2]), year_source="arxiv_identifier")
+    if not parsed.metadata.get("year"):
+        printed = re.search(
+            r"(?:Proceedings of|Copyright|©|Published)[^\n]{0,160}?\b((?:19|20)\d{2})\b",
+            first_page,
+            re.I,
+        )
+        if printed:
+            parsed.metadata.update(
+                year=int(printed.group(1)), year_source="printed_publication_line"
+            )
+
+
 def reference_from_text(text: str, block: Block, number: int | None = None) -> Reference:
     from app.services.parsing import _guess_title
 

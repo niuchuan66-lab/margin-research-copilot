@@ -46,7 +46,26 @@ class PythonExecTool(Tool):
                     response.raise_for_status()
                     result = response.json()
             except (httpx.HTTPError, ValueError) as exc:
-                logger.warning("Sandbox request failed (%s)", type(exc).__name__)
+                failed_response = getattr(exc, "response", None)
+                status = failed_response.status_code if failed_response is not None else None
+                origin = "transport"
+                if failed_response is not None:
+                    try:
+                        failure = failed_response.json()
+                        origin = (
+                            "worker-auth"
+                            if isinstance(failure, dict)
+                            and failure.get("summary") == "计算服务鉴权失败"
+                            else "gateway"
+                        )
+                    except ValueError:
+                        origin = "gateway"
+                logger.warning(
+                    "Sandbox request failed (%s, status=%s, origin=%s)",
+                    type(exc).__name__,
+                    status,
+                    origin,
+                )
                 return ToolResult(ok=False, summary="计算服务暂不可用，请稍后重试。")
         elif settings.python_local_enabled and settings.app_env in {"development", "test"}:
             result = await run_code(args.code, args.stdin, timeout=TIMEOUT_SECONDS)
