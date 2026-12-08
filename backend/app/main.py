@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.logging import configure_logging
-from app.services import ingestion, llm, translation_jobs
+from app.services import discovery_tracking, ingestion, llm, research_state, translation_jobs
 from app.services.indexing import index_paper
 from app.services.jobs import jobs
 from app.store import paper_store
@@ -42,11 +42,14 @@ async def lifespan(_app: FastAPI):
                 logger.warning("Reindex failed for %s: %s", paper.id, exc)
     ingestion.resume_pending()
     translation_jobs.resume()
+    discovery_tracking.start()
     try:
         yield
     finally:
         await ingestion.shutdown_parses()
         await translation_jobs.shutdown()
+        await discovery_tracking.stop()
+        research_state.close()
         await llm.close_client()
         paper_store.close()
         jobs.close()
@@ -87,6 +90,10 @@ async def request_id_middleware(request: Request, call_next):
                 headers={"X-Request-ID": request_id},
             )
     response = await call_next(request)
+    if request.url.path.startswith(settings.api_prefix) and not request.url.path.endswith(
+        ("/file", "/image")
+    ):
+        response.headers["Cache-Control"] = "no-store"
     response.headers["X-Request-ID"] = request_id
     duration_ms = round((time.perf_counter() - start) * 1000, 1)
     logger.info(

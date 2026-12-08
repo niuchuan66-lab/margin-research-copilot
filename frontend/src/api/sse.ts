@@ -21,7 +21,9 @@ export interface AgentStreamHandlers {
   }) => void
   onAnswer?: (data: { answer: string; model?: string }) => void
   onCitations?: (data: Citation[]) => void
-  onDone?: (data: { trace: string[]; model: string }) => void
+  onDone?: (data: { trace: string[]; model: string; grounded?: boolean }) => void
+  onReplan?: (data: { intent: string; steps: AgentPlanStep[] }) => void
+  onProgress?: (data: { tool: string; message: string }) => void
   onError?: (data: { message: string; detail?: string }) => void
 }
 
@@ -124,6 +126,10 @@ export async function streamAgent(
   await readSse(response.body, (event, data) => {
     if (event === 'plan') {
       handlers.onPlan?.(data as { intent: string; steps: AgentPlanStep[] })
+    } else if (event === 'replan') {
+      handlers.onReplan?.(data as { intent: string; steps: AgentPlanStep[] })
+    } else if (event === 'tool_progress') {
+      handlers.onProgress?.(data as { tool: string; message: string })
     } else if (event === 'tool_start') {
       handlers.onToolStart?.(data as { tool: string; args: Record<string, unknown> })
     } else if (event === 'tool_result') {
@@ -138,7 +144,7 @@ export async function streamAgent(
     } else if (event === 'citations') {
       handlers.onCitations?.(data as Citation[])
     } else if (event === 'done') {
-      handlers.onDone?.(data as { trace: string[]; model: string })
+      handlers.onDone?.(data as { trace: string[]; model: string; grounded?: boolean })
     } else if (event === 'error') {
       handlers.onError?.(data as { message: string; detail?: string })
     }

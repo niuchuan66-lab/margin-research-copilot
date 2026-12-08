@@ -29,7 +29,7 @@ interface Group {
 interface CitationPart {
   type: 'text' | 'ref'
   value: string
-  index: number | null
+  index: number | string | null
 }
 
 interface HoverState {
@@ -43,6 +43,7 @@ interface HoverState {
 
 const props = defineProps<{
   paperId: string
+  referenceLabels?: string[]
   page: number
   blocks: Block[]
   translations: TranslatedBlock[]
@@ -53,7 +54,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'translate-page': []
   'sync-page': [page: number]
-  'jump-reference': [index: number, page: number, blockId: string]
+  'jump-reference': [index: number | string, page: number, blockId: string]
 }>()
 
 function hashText(text: string): string {
@@ -150,14 +151,16 @@ function kindLabel(kind: string): string {
 
 function citationParts(text: string): CitationPart[] {
   const parts: CitationPart[] = []
-  const pattern = /\[(\d+)\]/g
+  const pattern = /\[(\d+|(?=[A-Za-z0-9+._-]*\d)[A-Za-z][A-Za-z0-9+._-]{1,24})\]/g
   let last = 0
   let match: RegExpExecArray | null
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > last) {
       parts.push({ type: 'text', value: text.slice(last, match.index), index: null })
     }
-    parts.push({ type: 'ref', value: match[0], index: Number(match[1]) })
+    const known = !props.referenceLabels || props.referenceLabels.includes(match[1] ?? '')
+    const label = match[1] ?? ''
+    parts.push({ type: known ? 'ref' : 'text', value: match[0], index: known ? (/^\d+$/.test(label) ? Number(label) : label) : null })
     last = match.index + match[0].length
   }
   if (last < text.length) {

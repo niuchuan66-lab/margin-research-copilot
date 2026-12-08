@@ -40,6 +40,7 @@ const highlight = ref<{
 } | null>(null)
 const question = ref('')
 const answer = ref('')
+const answerGrounded = ref(false)
 const citations = ref<Citation[]>([])
 const trace = ref<string[]>([])
 const asking = ref(false)
@@ -48,6 +49,14 @@ const failure = ref('')
 const parseWarnings = computed(() => {
   const values = paper.value?.metadata.parse_warnings
   return Array.isArray(values) ? values.filter((v): v is string => typeof v === 'string') : []
+})
+const paperAuthors = computed(() => {
+  const values = paper.value?.metadata.authors
+  return Array.isArray(values) ? values.filter((v): v is string => typeof v === 'string').join('、') : ''
+})
+const paperInstitutions = computed(() => {
+  const values = paper.value?.metadata.institutions
+  return Array.isArray(values) ? values.filter((v): v is string => typeof v === 'string').join('；') : ''
 })
 const translations = ref<TranslatedBlock[]>([])
 const translating = ref(false)
@@ -252,6 +261,7 @@ async function ask(): Promise<void> {
   try {
     const response = await api.ask(text, [paperId.value])
     answer.value = response.answer
+    answerGrounded.value = response.grounded
     citations.value = response.citations
     trace.value = response.trace
   } catch (error) {
@@ -364,25 +374,31 @@ function syncPage(target: number): void {
   goTo(target)
 }
 
-function jumpReference(index: number, sourcePage?: number, blockId?: string): void {
-  const item = references.value.find((ref) => ref.index === index)
+function jumpReference(index: number | string, sourcePage?: number, blockId?: string): void {
+  const item = references.value.find((ref) => typeof index === 'number' ? ref.index === index : ref.label === index)
   if (!item) {
     return
   }
   const source = pageBlocks.value.find((block) => block.id === blockId)
   citationReturn.value = { page: sourcePage ?? page.value, bbox: source?.bbox ?? null, space: source?.bbox_space ?? 'bottom-left' }
-  highlightRefId.value = item.block_id
+  const referenceId = item.reference_id ?? item.block_id
+  highlightRefId.value = referenceId
   window.setTimeout(() => {
-    if (highlightRefId.value === item.block_id) {
+    if (highlightRefId.value === referenceId) {
       highlightRefId.value = ''
     }
   }, 1800)
-  const element = document.getElementById(`ref-${item.block_id}`)
+  const element = document.getElementById(`ref-${referenceId}`)
   const list = element?.closest<HTMLElement>('.ref-list')
   if (element && list) {
     list.scrollTop += element.getBoundingClientRect().top - list.getBoundingClientRect().top - 8
   }
   selectReference(item)
+}
+
+async function rebuildReferences(): Promise<void> {
+  try { await api.rebuildReferences(paperId.value); references.value = await api.readerReferences(paperId.value) }
+  catch (error) { failure.value = errorMessage(error) }
 }
 
 function returnToCitation(): void {
@@ -455,6 +471,8 @@ function trimmedChangeText(change: VersionChange): string {
       <div>
         <RouterLink class="mono faint" to="/library">← 书架</RouterLink>
         <h1 class="page-title">{{ paper?.title ?? '加载中…' }}</h1>
+        <p v-if="paperAuthors" class="page-meta">{{ paperAuthors }}</p>
+        <p v-if="paperInstitutions" class="page-meta">{{ paperInstitutions }}</p>
         <p class="page-meta">
           {{ paper?.filename }} · {{ paper?.pages || 0 }} 页 ·
           {{ paper?.parse_engine ?? '未解析' }}
@@ -511,19 +529,20 @@ function trimmedChangeText(change: VersionChange): string {
         <div class="panel-head ref-head">
           <span class="panel-title">参考文献</span>
           <span class="mono faint">{{ references.length }}</span>
+          <button class="btn btn-ghost btn-small" @click="rebuildReferences">重建条目</button>
         </div>
         <div class="outline-list ref-list">
           <button
             v-for="item in references"
-            :id="`ref-${item.block_id}`"
-            :key="item.block_id"
+            :id="`ref-${item.reference_id ?? item.block_id}`"
+            :key="item.reference_id ?? item.block_id"
             class="outline-item ref-item"
-            :class="{ 'ref-flash': highlightRefId === item.block_id }"
+            :class="{ 'ref-flash': highlightRefId === (item.reference_id ?? item.block_id) }"
             type="button"
             :disabled="!item.page"
             @click="selectReference(item)"
           >
-            <span class="mono faint ref-index">{{ item.index ?? '·' }}</span>
+            <span class="mono faint ref-index">{{ item.label ?? item.index ?? '·' }}</span>
             <span class="ref-text">{{ item.text }}</span>
             <span v-if="item.page" class="mono faint">p.{{ item.page }}</span>
           </button>
@@ -620,6 +639,7 @@ function trimmedChangeText(change: VersionChange): string {
           </div>
           <BilingualPane
             :paper-id="paperId"
+            :reference-labels="references.map(r => r.label ?? String(r.index ?? ''))"
             :page="page"
             :blocks="pageBlocks"
             :translations="translations"
@@ -754,6 +774,7 @@ function trimmedChangeText(change: VersionChange): string {
           </form>
 
           <div v-if="answer" class="answer-block">
+            <p class="faint">{{ answerGrounded ? '证据检查通过' : '证据检查未全部通过，请核对原文' }}</p>
             <p class="answer-text" v-html="formatAnswer(answer)"></p>
             <div v-if="citations.length" class="citation-list">
               <CitationChip

@@ -36,6 +36,24 @@ export interface TranslationJob {
   blocks?: TranslatedBlock[]
 }
 
+export interface TopicSubscription {
+  id: string
+  query: string
+  interval_hours: number
+  last_run: number
+  results: DiscoveryHit[]
+  error: string | null
+}
+
+export interface ReferenceResolution {
+  index: number
+  label?: string | null
+  title: string | null
+  body_mentions: number
+  status: string
+  hit: DiscoveryHit | null
+}
+
 export interface Reference {
   id: string
   title: string | null
@@ -139,9 +157,12 @@ export interface AgentPlanStep {
 }
 
 export interface ChatArtifact {
-  kind: 'library'
+  kind: 'library' | 'chart'
   label: string
   paper_id?: string
+  option?: Record<string, unknown>
+  preview_png?: string | null
+  caption?: string
 }
 
 export interface DiscoveryHit {
@@ -202,6 +223,7 @@ export interface ChartResponse {
   caption: string
   columns: string[]
   rows: Record<string, string>[]
+  preview_png?: string | null
 }
 
 export interface TranslatedBlock {
@@ -231,6 +253,8 @@ export interface OutlineItem {
 }
 
 export interface ReferenceItem {
+  reference_id?: string
+  label?: string | null
   index: number | null
   page: number | null
   block_id: string
@@ -245,6 +269,10 @@ export interface FutureWorkItem {
   year: number | null
   page: number
   evidence: string
+  validation_status?: 'not_checked' | 'addressed' | 'partial' | 'unconfirmed' | 'unavailable'
+  validation_reason?: string | null
+  later_evidence?: Array<{ title: string; year: number; url: string | null; quote: string; reason: string }>
+  checked_at?: number | null
 }
 
 export interface FutureWorkResponse {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -9,11 +11,11 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from app.agent.router import AgentPlan
+from app.agent.router import AgentPlan, replan_request
 from app.agent.tools import REGISTRY
 from app.agent.tools.base import ToolContext, ToolResult
 from app.core.config import settings
-from app.services.llm import chat
+from app.services.llm import chat, last_call
 
 logger = logging.getLogger(__name__)
 
@@ -35,70 +37,85 @@ class AgentRunResult(BaseModel):
     grounded: bool = False
 
 
-async def run_plan(
-    plan: AgentPlan, context: ToolContext, emit: Emit
-) -> AgentRunResult:
+async def run_plan(plan: AgentPlan, context: ToolContext, emit: Emit) -> AgentRunResult:
     trace = [f"plan: {plan.intent or '（未命名）'}（{len(plan.steps)} 步）"]
-    citations: list[dict[str, Any]] = []
-    variables: dict[str, Any] = {}
-    history: list[str] = []
-    last_result: ToolResult | None = None
-
-    for step in plan.steps:
+    citations, variables, history = [], {}, []
+    pending = list(plan.steps)
+    last_result = None
+    seen = set()
+    replans = calls = 0
+    while pending and calls < 8:
+        step = pending.pop(0)
         tool = REGISTRY.get(step.tool)
         if tool is None:
             message = f"未知工具：{step.tool}"
-            trace.append(f"tool: {step.tool} → {message}")
-            await emit(
-                "tool_result", {"tool": step.tool, "ok": False, "summary": message}
-            )
+            trace.append(message)
+            last_result = ToolResult(ok=False, summary=message)
+            await emit("tool_result", {"tool": step.tool, "ok": False, "summary": message})
             break
         args_data = _resolve_args(step.args, variables)
+        signature = (step.tool, json.dumps(args_data, sort_keys=True, ensure_ascii=False))
+        if signature in seen:
+            last_result = ToolResult(ok=False, summary="已停止重复工具调用，请调整目标后重试")
+            history.append(last_result.summary)
+            break
+        seen.add(signature)
+        calls += 1
         await emit("tool_start", {"tool": step.tool, "args": args_data})
         trace.append(f"tool: {step.tool} 开始")
         try:
             validated = tool.args_model.model_validate(args_data)
+            task = asyncio.create_task(tool.run(validated, context))
+            try:
+                async with asyncio.timeout(90):
+                    while not task.done():
+                        await asyncio.wait({task}, timeout=3)
+                        if not task.done():
+                            await emit("tool_progress", {"tool": step.tool, "message": "仍在执行"})
+                    result = task.result()
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
         except ValidationError as exc:
-            message = f"参数校验失败：{exc.errors()[:1]}"
-            await emit(
-                "tool_result", {"tool": step.tool, "ok": False, "summary": message}
-            )
-            trace.append(f"tool: {step.tool} → {message}")
-            history.append(f"[{step.tool}] {message}")
-            break
-        try:
-            result = await tool.run(validated, context)
-        except Exception as exc:  # tools should not raise; keep the loop alive
+            result = ToolResult(ok=False, summary=f"参数校验失败：{exc.errors()[:1]}")
+        except TimeoutError:
+            result = ToolResult(ok=False, summary="工具执行超时")
+        except Exception as exc:
             logger.exception("Tool %s crashed", step.tool)
-            result = ToolResult(ok=False, summary=f"工具执行异常：{exc}")
+            result = ToolResult(ok=False, summary=f"工具执行异常：{type(exc).__name__}")
         last_result = result
         summary = (result.summary or "").strip()[:240]
         await emit(
             "tool_result",
-            {
-                "tool": step.tool,
-                "ok": result.ok,
-                "summary": summary,
-                "artifacts": result.artifacts,
-            },
+            {"tool": step.tool, "ok": result.ok, "summary": summary, "artifacts": result.artifacts},
         )
         trace.append(f"tool: {step.tool} → {summary}")
         history.append(f"[{step.tool}] {summary}")
         citations.extend(result.citations)
         variables.update(result.data)
         if not result.ok:
-            break
-
+            if replans >= 1:
+                break
+            replans += 1
+            updated = await replan_request(context.question, context.paper_ids, history, variables)
+            if updated is None or not updated.steps:
+                break
+            trace.append(f"replan: {updated.intent}（{len(updated.steps)} 步）")
+            await emit(
+                "replan",
+                {"intent": updated.intent, "steps": [s.model_dump() for s in updated.steps]},
+            )
+            pending = list(updated.steps)
+    if pending and calls >= 8:
+        last_result = ToolResult(ok=False, summary="已达到本次工具调用上限，请缩小任务范围")
+        history.append(last_result.summary)
     answer, model, grounded = await _compose_answer(
         context.question, history, last_result, citations
     )
     trace.append(f"answer: {model}")
     return AgentRunResult(
-        answer=answer,
-        citations=citations,
-        trace=trace,
-        model=model,
-        grounded=grounded,
+        answer=answer, citations=citations, trace=trace, model=model, grounded=grounded
     )
 
 
@@ -124,8 +141,7 @@ async def _compose_answer(
                 {
                     "role": "user",
                     "content": (
-                        f"用户问题：{question}\n\n工具执行结果：\n"
-                        + "\n".join(history[:20])
+                        f"用户问题：{question}\n\n工具执行结果：\n" + "\n".join(history[:20])
                     ),
                 },
             ],
@@ -133,7 +149,7 @@ async def _compose_answer(
             max_tokens=900,
         )
         if summary:
-            return summary.strip(), settings.llm_model, bool(citations)
+            return summary.strip(), last_call().model, bool(citations)
     if not last_result.ok:
         return (
             f"任务未完成：{last_result.summary}",
@@ -148,15 +164,17 @@ async def _compose_answer(
 
 
 def _resolve_args(args: dict[str, Any], variables: dict[str, Any]) -> dict[str, Any]:
-    resolved: dict[str, Any] = {}
-    for key, value in args.items():
+    def resolve(value):
         if isinstance(value, str):
             match = _PLACEHOLDER_RE.match(value)
-            if match:
-                resolved[key] = _dotted_get(variables, match.group(1))
-                continue
-        resolved[key] = value
-    return resolved
+            return _dotted_get(variables, match.group(1)) if match else value
+        if isinstance(value, list):
+            return [resolve(item) for item in value]
+        if isinstance(value, dict):
+            return {key: resolve(item) for key, item in value.items()}
+        return value
+
+    return resolve(args)
 
 
 def _dotted_get(variables: dict[str, Any], path: str) -> Any:
@@ -164,6 +182,8 @@ def _dotted_get(variables: dict[str, Any], path: str) -> Any:
     for part in path.split("."):
         if isinstance(value, dict) and part in value:
             value = value[part]
+        elif isinstance(value, list) and part.isdigit() and int(part) < len(value):
+            value = value[int(part)]
         else:
             return None
     return value

@@ -15,11 +15,11 @@ import type {
   OutlineResponse,
 } from '@/types'
 
-const SAMPLE_CSV = `year,accuracy,latency_ms
-2023,0.81,120
-2024,0.85,110
-2025,0.88,95
-2026,0.90,88
+const SAMPLE_CSV = `year,accuracy,latency_ms,memory_mb
+2023,0.81,120,1600
+2024,0.85,110,1400
+2025,0.88,95,1200
+2026,0.90,88,1100
 `
 
 const papers = usePapersStore()
@@ -27,17 +27,19 @@ const router = useRouter()
 const idea = ref('')
 const outline = ref<OutlineResponse | null>(null)
 const outlineLoading = ref(false)
-const figureKind = ref<'mermaid' | 'graphviz' | 'tikz'>('mermaid')
+const figureKind = ref<'mermaid' | 'graphviz' | 'tikz' | 'matplotlib'>('mermaid')
 const figureSpec = ref('Idea -> Retrieval -> Grounded answer -> Citation check')
 const figure = ref<FigureResponse | null>(null)
 const figureLoading = ref(false)
 const csvText = ref(SAMPLE_CSV)
 const chartTitle = ref('Model quality')
-const chartType = ref<'line' | 'bar' | 'radar'>('line')
+const chartType = ref<'line' | 'bar' | 'radar' | 'radar3d'>('line')
 const chart = ref<ChartResponse | null>(null)
 const chartLoading = ref(false)
 const showTable = ref(false)
 const failure = ref('')
+const exporting = ref(false)
+const chartInput = ref<{ csv: string; title: string; kind: string } | null>(null)
 
 onMounted(() => {
   void papers.fetchPapers()
@@ -91,12 +93,38 @@ async function generateChart(): Promise<void> {
       chartTitle.value || 'Figure',
       chartType.value,
     )
+    chartInput.value = { csv: csvText.value, title: chartTitle.value || 'Figure', kind: chartType.value }
     showTable.value = false
   } catch (error) {
     failure.value = errorMessage(error)
   } finally {
     chartLoading.value = false
   }
+}
+
+function saveFile(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function downloadCode(): void {
+  if (!figure.value) return
+  const extensions: Record<string, string> = { mermaid: 'mmd', graphviz: 'dot', tikz: 'tex', matplotlib: 'py' }
+  saveFile(new Blob([figure.value.code], { type: 'text/plain;charset=utf-8' }), `figure.${extensions[figure.value.format] ?? 'txt'}`)
+}
+
+async function exportChart(format: string): Promise<void> {
+  if (!chartInput.value || exporting.value) return
+  exporting.value = true
+  try {
+    const input = chartInput.value
+    saveFile(await api.exportChart(input.csv, input.title, input.kind, format), `figure.${format}`)
+  } catch (error) { failure.value = errorMessage(error) }
+  finally { exporting.value = false }
 }
 
 function openCitation(citation: Citation): void {
@@ -116,7 +144,7 @@ function openCitation(citation: Citation): void {
           大纲、图脚本、CSV 出图；References 只从书架取
         </p>
       </div>
-      <span class="tag">无幻觉模板</span>
+      <span class="tag">引用来自书架</span>
     </header>
 
     <p v-if="failure" class="error-line">{{ failure }}</p>
@@ -188,6 +216,7 @@ function openCitation(citation: Citation): void {
               <option value="mermaid">Mermaid</option>
               <option value="graphviz">Graphviz</option>
               <option value="tikz">TikZ</option>
+              <option value="matplotlib">Matplotlib 脚本</option>
             </select>
             <textarea v-model="figureSpec" class="textarea" rows="3"></textarea>
             <button class="btn btn-ghost" type="button" :disabled="figureLoading" @click="generateFigure">
@@ -198,6 +227,7 @@ function openCitation(citation: Citation): void {
               :code="figure.code"
             />
             <pre v-else-if="figure" class="code-block">{{ figure.code }}</pre>
+            <button v-if="figure" class="btn btn-ghost btn-small" @click="downloadCode">下载脚本</button>
           </div>
         </div>
 
@@ -212,6 +242,7 @@ function openCitation(citation: Citation): void {
               <option value="line">折线图</option>
               <option value="bar">柱状图</option>
               <option value="radar">雷达图</option>
+              <option value="radar3d">三维雷达图</option>
             </select>
             <textarea v-model="csvText" class="textarea code-textarea" rows="7"></textarea>
             <div class="row">
@@ -224,8 +255,13 @@ function openCitation(citation: Citation): void {
             </div>
 
             <template v-if="chart">
-              <ChartPreview :option="chart.option" />
+              <img v-if="chart.preview_png" :src="`data:image/png;base64,${chart.preview_png}`" alt="三维雷达图" style="max-width:100%;height:auto" />
+              <ChartPreview v-else :option="chart.option" />
               <p class="caption">{{ chart.caption }}</p>
+              <div class="row">
+                <button v-for="format in ['png', 'svg', 'pdf']" :key="format" class="btn btn-ghost btn-small" :disabled="exporting" @click="exportChart(format)">导出 {{ format.toUpperCase() }}</button>
+              </div>
+              <p class="faint">PNG 为 300 DPI；导出时各指标使用独立纵轴，雷达图按列归一化。图表最多使用前 200 行。</p>
               <button class="btn btn-ghost btn-small" type="button" @click="showTable = !showTable">
                 {{ showTable ? '隐藏数据表' : '查看数据表' }}
               </button>

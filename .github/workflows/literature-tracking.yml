@@ -1,0 +1,18 @@
+name: Refresh tracked literature
+on:
+  schedule:
+    - cron: '17 6,18 * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Refresh due subscriptions on the public demo
+        shell: bash
+        run: |
+          for batch in 1 2 3 4; do
+            curl --fail --silent --show-error --max-time 60 --retry 2 \
+              -X POST https://niuchuanbo-margin-research-copilot.ms.show/api/v1/discovery/refresh-due
+          done

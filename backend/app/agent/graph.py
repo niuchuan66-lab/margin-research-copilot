@@ -67,6 +67,7 @@ async def _verify(state: AgentState) -> AgentState:
     # list and fail verification instead of silently changing its meaning.
     grounded = (
         bool(kept)
+        and state.get("grounded") is not False
         and len(kept) == len(state.get("citations", []))
         and (
             state.get("model") == "extractive-fallback"

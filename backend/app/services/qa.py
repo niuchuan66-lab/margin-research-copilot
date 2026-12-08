@@ -146,6 +146,7 @@ async def answer_from_hits(question: str, hits: list[tuple[Chunk, float]]) -> An
         else None
     )
     model = last_call().model if last_call().provider else settings.llm_model
+    verification = []
     if not answer:
         answer = _extractive_answer(question, hits)
         model = "extractive-fallback"
@@ -154,12 +155,17 @@ async def answer_from_hits(question: str, hits: list[tuple[Chunk, float]]) -> An
         grounded, marker_count = bool(citations), len(citations)
     else:
         grounded, marker_count = _grounding_check(answer, citations)
+        if grounded:
+            from app.services.evidence_verification import verify_answer
+
+            grounded, verification = await verify_answer(answer, hits)
     return AnswerResponse(
         answer=answer,
         citations=citations,
         trace=[
             f"answer: {model}",
             f"verify: {marker_count} 个引用标记可定位到 {len(citations)} 条原文锚点",
+            *verification,
         ],
         model=model,
         grounded=grounded,
@@ -206,6 +212,7 @@ async def stream_answer(
                 pieces.append(piece)
                 yield {"event": "token", "data": {"text": piece}}
         model = last_call().model if pieces else "extractive-fallback"
+        verification = []
         if not pieces:
             answer = _extractive_answer(question, hits)
             pieces.append(answer)
@@ -213,10 +220,16 @@ async def stream_answer(
             grounded, marker_count = bool(citations), len(citations)
         else:
             grounded, marker_count = _grounding_check("".join(pieces), citations)
+            if grounded:
+                from app.services.evidence_verification import verify_answer
+
+                yield {"event": "status", "data": {"stage": "verify"}}
+                grounded, verification = await verify_answer("".join(pieces), hits)
         trace = [
             f"retrieve: {len(hits)} 个片段",
             f"answer: {model}",
             f"verify: {marker_count} 个有效引用标记（引用关联检查）",
+            *verification,
         ]
         yield {"event": "done", "data": {"grounded": grounded, "trace": trace, "model": model}}
     except StreamInterrupted as exc:

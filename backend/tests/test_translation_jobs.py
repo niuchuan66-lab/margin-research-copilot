@@ -88,3 +88,42 @@ async def test_job_idempotency_and_complete_exports(monkeypatch, translations):
     paper.blocks[0].text = "updated source"
     with pytest.raises(ValueError, match="已变化"):
         service.export(done, paper, "markdown")
+
+
+@pytest.mark.asyncio
+async def test_cancelled_job_resumes_only_untranslated_blocks(monkeypatch, translations):
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def translate(blocks, lang):
+        calls.append([b.id for b in blocks])
+        if len(calls) == 2:
+            waiting.set()
+            await release.wait()
+        return [
+            TranslatedBlock(
+                block_id=b.id, page=b.page, source=b.text, translation="translated", status="ok"
+            )
+            for b in blocks
+        ]
+
+    paper = Paper(
+        id="p",
+        filename="p.pdf",
+        blocks=[Block(id=str(i), page=1, text="source") for i in range(10)],
+    )
+    monkeypatch.setattr(service, "translate_blocks", translate)
+    monkeypatch.setattr(service.paper_store, "get", lambda _: paper)
+    job = service.start(paper, "zh-CN")
+    await waiting.wait()
+    task = service._tasks[job["id"]]
+    service.cancel(job["id"])
+    await asyncio.gather(task, return_exceptions=True)
+    assert translations.get(job["id"])["status"] == "cancelled"
+    assert len(service.cached_page(paper, "zh-CN")) == 6
+    await asyncio.sleep(0)
+    resumed = service.start(paper, "zh-CN")
+    await service._tasks[resumed["id"]]
+    assert translations.get(job["id"])["status"] == "completed"
+    assert len(calls[-1]) == 4

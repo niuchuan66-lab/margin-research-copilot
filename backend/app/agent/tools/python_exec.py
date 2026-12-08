@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 import httpx
 from pydantic import BaseModel, Field
 
@@ -10,6 +12,7 @@ from app.core.config import settings
 from app.sandbox_runtime import run_code, validate_code
 
 TIMEOUT_SECONDS = 8.0
+logger = logging.getLogger(__name__)
 
 
 class PythonExecArgs(BaseModel):
@@ -29,16 +32,21 @@ class PythonExecTool(Tool):
         if settings.sandbox_url:
             try:
                 async with httpx.AsyncClient(
-                    timeout=TIMEOUT_SECONDS + 3, trust_env=False
+                    timeout=httpx.Timeout(TIMEOUT_SECONDS + 20, connect=10),
+                    trust_env=settings.sandbox_url.startswith("https://"),
                 ) as client:
                     response = await client.post(
                         f"{settings.sandbox_url}/execute",
                         json={"code": args.code, "stdin": args.stdin},
-                        headers={"X-Margin-Sandbox-Token": settings.sandbox_token},
+                        headers={
+                            "X-Margin-Sandbox-Token": settings.sandbox_token,
+                            "User-Agent": "Mozilla/5.0 MarginSandbox/1.0",
+                        },
                     )
                     response.raise_for_status()
                     result = response.json()
-            except (httpx.HTTPError, ValueError):
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning("Sandbox request failed (%s)", type(exc).__name__)
                 return ToolResult(ok=False, summary="计算服务暂不可用，请稍后重试。")
         elif settings.python_local_enabled and settings.app_env in {"development", "test"}:
             result = await run_code(args.code, args.stdin, timeout=TIMEOUT_SECONDS)

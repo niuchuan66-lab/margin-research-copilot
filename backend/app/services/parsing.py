@@ -122,8 +122,13 @@ def _is_heading(line: str) -> bool:
         "Introduction",
         "Conclusion",
         "References",
+        "Bibliography",
+        "参考文献",
+        "Appendix",
         "Acknowledgements",
     }:
+        return True
+    if re.match(r"^[A-Z](?:\.\d+)*\s+[A-Z].{3,70}$", line) and not line.endswith((".", ",")):
         return True
     if re.match(r"^\d+(?:\.\d+)*\.?\s+.+\s+\d{1,3}$", line):
         # Running header such as "1.1 Supervised learning 3" (page number).
@@ -155,6 +160,8 @@ def _looks_like_formula(line: str) -> bool:
     """Equation-heavy line: math symbols dominate and prose words are few."""
 
     text = line.strip()
+    if re.fullmatch(r"<[^<>\s]{1,30}>", text):
+        return False
     if not 3 <= len(text) <= 200:
         return False
     if _looks_like_caption(text):
@@ -424,7 +431,11 @@ def _blocks_from_textpage(textpage: Any, page_number: int, state: _DocState) -> 
         flush_table()
         if in_references:
             marker = candidate.strip().lower().rstrip(":")
-            if marker in _REFERENCE_END:
+            if (
+                marker in _REFERENCE_END
+                or re.match(r"^[A-Z](?:\.\d+)*\s+[A-Z]", candidate)
+                or re.fullmatch(r"(?:\d+\s+)?index(?:\s+\d+)?", marker)
+            ):
                 flush_reference()
                 add_heading(candidate, start, end)
                 in_references = False

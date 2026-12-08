@@ -11,3 +11,4 @@ pypdfium2>=4.30
 pypdf>=5.0
 pillow>=10.0
 langgraph>=0.2
+matplotlib>=3.9,<4

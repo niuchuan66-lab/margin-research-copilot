@@ -1,0 +1,5 @@
+Derived from Google Fonts Noto Sans SC under SIL OFL 1.1.
+Source: https://github.com/google/fonts/tree/main/ofl/notosanssc
+Original variable font SHA256: a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da
+Instantiated wght=400 with FontTools and renamed Margin Research Sans.
+Copyright and OFL notice retained; see NotoSansSC-OFL.txt.

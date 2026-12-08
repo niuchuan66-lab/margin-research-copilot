@@ -10,9 +10,7 @@ from app.services.dedup import jaccard, normalize, shingles
 from app.services.llm import chat
 from app.store import paper_store
 
-_FUTURE_HEADING = re.compile(
-    r"future work|future direction|future research|open problems", re.I
-)
+_FUTURE_HEADING = re.compile(r"future work|future direction|future research|open problems", re.I)
 
 
 def future_work_items(graph: GraphResponse, limit: int = 20) -> list[FutureWorkItem]:
@@ -22,11 +20,9 @@ def future_work_items(graph: GraphResponse, limit: int = 20) -> list[FutureWorkI
         if paper is None:
             continue
         blocks = paper.blocks
+        before_count = len(items)
         for index, block in enumerate(blocks):
-            if (
-                block.kind != BlockKind.heading
-                or not _FUTURE_HEADING.search(block.text)
-            ):
+            if block.kind != BlockKind.heading or not _FUTURE_HEADING.search(block.text):
                 continue
             evidence: list[str] = []
             for follow in blocks[index + 1 : index + 4]:
@@ -40,7 +36,7 @@ def future_work_items(graph: GraphResponse, limit: int = 20) -> list[FutureWorkI
                 continue
             items.append(
                 FutureWorkItem(
-                    idea=block.text.strip()[:120],
+                    idea=text[:120],
                     paper_id=paper.id,
                     paper_title=paper.title,
                     year=node.year,
@@ -48,6 +44,26 @@ def future_work_items(graph: GraphResponse, limit: int = 20) -> list[FutureWorkI
                     evidence=text[:800],
                 )
             )
+        if len(items) == before_count:
+            for block in blocks:
+                if block.kind != BlockKind.paragraph:
+                    continue
+                if re.search(
+                    r"future work|future research|we plan to|we would like to|未来工作|未来研究",
+                    block.text,
+                    re.I,
+                ):
+                    items.append(
+                        FutureWorkItem(
+                            idea=block.text[:120],
+                            paper_id=paper.id,
+                            paper_title=paper.title,
+                            year=node.year,
+                            page=block.page,
+                            evidence=block.text[:800],
+                        )
+                    )
+                    break
     kept: list[FutureWorkItem] = []
     seen: list[set[tuple[str, ...]]] = []
     for item in sorted(items, key=lambda value: value.year or 0, reverse=True):
@@ -64,11 +80,7 @@ def abstract_for(node_id: str, title: str) -> str:
     if paper is None:
         wanted = title.strip().lower()
         paper = next(
-            (
-                item
-                for item in paper_store.list()
-                if (item.title or "").strip().lower() == wanted
-            ),
+            (item for item in paper_store.list() if (item.title or "").strip().lower() == wanted),
             None,
         )
     if paper is None:
@@ -83,16 +95,13 @@ async def llm_survey(graph: GraphResponse) -> str | None:
     if not settings.llm_configured or not graph.nodes:
         return None
     by_id = {node.id: node for node in graph.nodes}
-    ranked = sorted(
-        graph.nodes, key=lambda node: (node.centrality, node.citations), reverse=True
-    )
+    ranked = sorted(graph.nodes, key=lambda node: (node.centrality, node.citations), reverse=True)
     papers = []
     for node in ranked[:10]:
         abstract = abstract_for(node.id, node.title)
         papers.append(
             f"- {node.title} ({node.year or 'n.d.'})；被引 {node.citations}；"
-            f"中心度 {node.centrality}"
-            + (f"\n  摘要/开头：{abstract}" if abstract else "")
+            f"中心度 {node.centrality}" + (f"\n  摘要/开头：{abstract}" if abstract else "")
         )
     edges = [
         f"- {by_id[edge.source].title} → {by_id[edge.target].title}"
@@ -102,8 +111,10 @@ async def llm_survey(graph: GraphResponse) -> str | None:
     prompt = (
         "你是学术综述助手。仅依据下面给出的图谱节点、引用边和论文摘要写作，"
         "不得编造论文、年份、数据或结论；证据不足时直接写“证据不足”。\n"
-        f"图谱摘要：{graph.summary}\n\n核心节点：\n" + "\n".join(papers)
-        + "\n\n引用边：\n" + ("\n".join(edges) if edges else "（无）")
+        f"图谱摘要：{graph.summary}\n\n核心节点：\n"
+        + "\n".join(papers)
+        + "\n\n引用边：\n"
+        + ("\n".join(edges) if edges else "（无）")
         + "\n\n请输出 Markdown 综述，包含：领域概览、研究脉络（按时间与引用方向）、"
         "基石工作、争议与空白、未来方向。每个论断后用[论文标题]标注来源，"
         "只用上面出现过的标题。不要输出 JSON。"

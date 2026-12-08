@@ -20,6 +20,8 @@ import type {
   TextTranslationResponse,
   TranslatedBlock,
   TranslationJob,
+  TopicSubscription,
+  ReferenceResolution,
   UploadResponse,
   VersionDiffResponse,
 } from '@/types'
@@ -74,6 +76,7 @@ export const api = {
     apiFetch<OutlineItem[]>(`/reader/${paperId}/outline`),
   readerReferences: (paperId: string) =>
     apiFetch<ReferenceItem[]>(`/reader/${paperId}/references`),
+  rebuildReferences: (paperId: string) => apiFetch(`/reader/${paperId}/references/rebuild`, { method: 'POST' }),
   translate: (paperId: string, blockIds: string[], targetLang = 'zh-CN') =>
     apiFetch<TranslatedBlock[]>('/reader/translate', {
       method: 'POST',
@@ -109,11 +112,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ query, source, limit }),
     }),
-  recommend: (paperIds: string[], limit = 8) =>
+  recommend: (paperIds: string[], limit = 8, userId = 'default') =>
     apiFetch<DiscoveryHit[]>('/discovery/recommend', {
       method: 'POST',
-      body: JSON.stringify({ paper_ids: paperIds, limit }),
+      body: JSON.stringify({ paper_ids: paperIds, limit, user_id: userId }),
     }),
+  discoveryFeedback: (userId: string, title: string, vote: number) =>
+    apiFetch('/discovery/feedback', { method: 'POST', body: JSON.stringify({ user_id: userId, title, vote }) }),
+  subscriptions: (userId: string) => apiFetch<TopicSubscription[]>(`/discovery/subscriptions?user_id=${userId}`),
+  subscribeTopic: (userId: string, query: string, intervalHours: number) =>
+    apiFetch<TopicSubscription>('/discovery/subscriptions', { method: 'POST', body: JSON.stringify({ user_id: userId, query, interval_hours: intervalHours }) }),
+  refreshTopic: (id: string, userId: string) => apiFetch<TopicSubscription>(`/discovery/subscriptions/${id}/refresh?user_id=${userId}`, { method: 'POST' }),
+  deleteTopic: (id: string, userId: string) => apiFetch(`/discovery/subscriptions/${id}?user_id=${userId}`, { method: 'DELETE' }),
+  resolveReferences: (paperId: string) => apiFetch<{ items: ReferenceResolution[]; filtered_without_body_evidence: number }>(`/discovery/references/${paperId}/resolve`, { method: 'POST' }),
+  importDiscovery: (hit: DiscoveryHit) => apiFetch<{ summary: string; paper_id: string }>('/discovery/import', { method: 'POST', body: JSON.stringify({ title: hit.title, arxiv_id: hit.arxiv_id }) }),
 
   buildGraph: (paperIds: string[] = []) =>
     apiFetch<GraphResponse>('/graph/build', {
@@ -124,8 +136,8 @@ export const api = {
     apiFetch<{ graph_id: string; markdown: string }>(`/graph/${graphId}/survey`, {
       method: 'POST',
     }),
-  futureWork: (graphId: string) =>
-    apiFetch<FutureWorkResponse>(`/graph/${graphId}/future-work`, {
+  futureWork: (graphId: string, validate = false) =>
+    apiFetch<FutureWorkResponse>(`/graph/${graphId}/future-work?validate=${validate}`, {
       method: 'POST',
     }),
 
@@ -134,14 +146,25 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ idea, paper_ids: paperIds, language }),
     }),
-  figure: (kind: 'mermaid' | 'graphviz' | 'tikz', spec: string) =>
+  figure: (kind: 'mermaid' | 'graphviz' | 'tikz' | 'matplotlib', spec: string) =>
     apiFetch<FigureResponse>('/writing/figure', {
       method: 'POST',
       body: JSON.stringify({ kind, spec }),
     }),
-  chart: (csv: string, title: string, chartType: 'line' | 'bar' | 'radar' = 'line') =>
+  chart: (csv: string, title: string, chartType: 'line' | 'bar' | 'radar' | 'radar3d' = 'line') =>
     apiFetch<ChartResponse>('/writing/chart', {
       method: 'POST',
       body: JSON.stringify({ csv, title, chart_type: chartType }),
     }),
+  exportChart: async (csv: string, title: string, chartType: string, format: string) => {
+    const response = await fetch(`${API_BASE}/writing/chart/export?format=${format}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csv, title, chart_type: chartType }),
+    })
+    if (!response.ok) {
+      const payload = await response.json() as { detail?: string }
+      throw new Error(payload.detail ?? '图表导出失败')
+    }
+    return response.blob()
+  },
 }

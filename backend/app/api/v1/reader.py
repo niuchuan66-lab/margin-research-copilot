@@ -51,6 +51,8 @@ def references(paper_id: str) -> list[dict]:
         return [
             {
                 "index": r.index,
+                "label": r.label,
+                "reference_id": r.id,
                 "page": r.page,
                 "block_id": r.block_id,
                 "bbox": r.bbox,
@@ -202,6 +204,27 @@ def translation_export(job_id: str, format: Literal["markdown", "html"] = "markd
 @router.get("/{paper_id}/translations")
 def translated_page(paper_id: str, page: int, target_lang: str = "zh-CN") -> list[TranslatedBlock]:
     return translation_jobs.cached_page(_paper(paper_id), target_lang, page)
+
+
+@router.post("/{paper_id}/references/rebuild")
+def rebuild_references(paper_id: str) -> dict:
+    from app.models.schemas import ParsedPaper
+    from app.services.document_structure import recover_references
+    from app.services.indexing import index_paper
+    from app.services.ingestion import ensure_not_parsing
+
+    ensure_not_parsing(paper_id)
+    paper = _paper(paper_id).model_copy(deep=True)
+    parsed = ParsedPaper(
+        pages=paper.pages, blocks=paper.blocks, references=paper.references, metadata=paper.metadata
+    )
+    recover_references(parsed)
+    parsed.metadata["references_version"] = "0.4"
+    updated = paper_store.update(
+        paper_id, blocks=parsed.blocks, references=parsed.references, metadata=parsed.metadata
+    )
+    index_paper(updated)
+    return {"count": len(parsed.references), "method": parsed.metadata.get("reference_extraction")}
 
 
 @router.post("/{paper_id}/structure")

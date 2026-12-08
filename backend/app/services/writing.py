@@ -178,9 +178,7 @@ async def build_outline_llm(
     if len(sections) < 4:
         return base
     title = str(data.get("title") or base.title).strip()[:160] or base.title
-    return OutlineResponse(
-        title=title, sections=sections, references=base.references
-    )
+    return OutlineResponse(title=title, sections=sections, references=base.references)
 
 
 def render_figure(kind: str, spec: str) -> FigureResponse:
@@ -234,10 +232,64 @@ def render_figure(kind: str, spec: str) -> FigureResponse:
     raise ValueError(f"不支持的图形类型: {kind}")
 
 
-def csv_to_chart(
-    csv_text: str, title: str, chart_type: str = "line"
-) -> ChartResponse:
-    if chart_type not in {"line", "bar", "radar"}:
+async def render_figure_llm(kind: str, spec: str) -> FigureResponse:
+    import ast
+
+    existing = (
+        (kind == "mermaid" and re.match(r"^(flowchart|graph |sequenceDiagram)", spec))
+        or (kind == "graphviz" and spec.startswith("digraph"))
+        or (kind == "tikz" and "\\begin{tikzpicture}" in spec)
+    )
+    if existing:
+        return render_figure(kind, spec)
+    prompt = (
+        f"根据用户描述生成可用的 {kind} 学术架构图或绘图脚本，只输出 JSON："
+        '{"code":"完整代码"}。准确表达用户给出的组件、数据流和连接关系，'
+        "不得加入没有依据的实验结论或指标。Mermaid 使用简洁且可解析的节点标识符，"
+        "禁止 click、脚本或外部链接。TikZ 禁止文件输入和命令执行。"
+        "Matplotlib 只能导入 matplotlib、numpy、math；生成可独立运行的脚本，"
+        "用 savefig 输出 figure.png 和 figure.svg，不访问网络，不读取外部文件。\n用户描述：" + spec
+    )
+    data = _json_object(
+        await chat([{"role": "user", "content": prompt}], temperature=0.1, max_tokens=2400)
+    )
+    code = data.get("code") if data else None
+    if not isinstance(code, str) or not code.strip() or len(code) > 20000:
+        raise ValueError("图脚本生成暂不可用，请重试或输入已有脚本")
+    code = code.strip()
+    if re.search(r"javascript:|<script|\\(?:write18|input|include|catcode|csname)\b", code, re.I):
+        raise ValueError("生成脚本包含不允许的指令，请重试")
+    if kind == "mermaid" and re.search(r"\bclick\b|%%\{", code, re.I):
+        raise ValueError("生成图包含不允许的交互指令，请重试")
+    if kind == "matplotlib":
+        try:
+            tree = ast.parse(code)
+        except SyntaxError as exc:
+            raise ValueError("生成的 Python 语法无效，请重试") from exc
+        for node in ast.walk(tree):
+            names = (
+                [a.name.split(".")[0] for a in node.names] if isinstance(node, ast.Import) else []
+            )
+            if isinstance(node, ast.ImportFrom):
+                names = [(node.module or "").split(".")[0]]
+            if any(name not in {"matplotlib", "numpy", "math"} for name in names):
+                raise ValueError("绘图脚本使用了不允许的依赖，请重试")
+            if isinstance(node, ast.Name) and node.id in {
+                "open",
+                "exec",
+                "eval",
+                "compile",
+                "__import__",
+            }:
+                raise ValueError("绘图脚本包含不允许的调用，请重试")
+            if isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                raise ValueError("绘图脚本包含不允许的属性，请重试")
+        return FigureResponse(code=code, format=kind)
+    return render_figure(kind, code)
+
+
+def csv_to_chart(csv_text: str, title: str, chart_type: str = "line") -> ChartResponse:
+    if chart_type not in {"line", "bar", "radar", "radar3d"}:
         raise ValueError(f"不支持的图表类型: {chart_type}")
     text = csv_text.lstrip("﻿")
     reader = csv.DictReader(io.StringIO(text))
@@ -250,19 +302,28 @@ def csv_to_chart(
     if not columns or not rows:
         raise ValueError("CSV 需要表头和至少一行数据")
 
-    numeric_columns = [
-        column for column in columns if _is_numeric_column(rows, column)
-    ][:8]
+    numeric_columns = [column for column in columns if _is_numeric_column(rows, column)][:8]
     if not numeric_columns:
         raise ValueError("CSV 中没有可绘制的数值列")
+    if chart_type == "radar3d":
+        import base64
+
+        from app.services.plotting import render_chart
+
+        result = ChartResponse(
+            option={},
+            caption=f"图 1. {title}：三维雷达对比，各指标按列最大绝对值归一化；最多展示前 20 组。",
+            columns=columns,
+            rows=[{column: _cell(row.get(column)) for column in columns} for row in rows],
+        )
+        result.preview_png = base64.b64encode(render_chart(result, title, chart_type)).decode()
+        return result
 
     x_column = next(
         (column for column in columns if column not in numeric_columns),
         columns[0],
     )
-    series_columns = [
-        column for column in numeric_columns if column != x_column
-    ]
+    series_columns = [column for column in numeric_columns if column != x_column]
     if not series_columns:
         raise ValueError("CSV 至少需要一列类别 + 一列数值，或两列数值")
 
@@ -304,10 +365,7 @@ def csv_to_chart(
 
     if chart_type == "radar":
         maxima = {
-            column: max(
-                [value or 0 for value in [_number(row.get(column)) for row in rows]]
-                or [0]
-            )
+            column: max([value or 0 for value in [_number(row.get(column)) for row in rows]] or [0])
             or 1
             for column in series_columns
         }
@@ -325,10 +383,7 @@ def csv_to_chart(
             "radar": {
                 "center": ["50%", "46%"],
                 "radius": "62%",
-                "indicator": [
-                    {"name": column, "max": maxima[column]}
-                    for column in series_columns
-                ],
+                "indicator": [{"name": column, "max": maxima[column]} for column in series_columns],
                 "axisName": {"color": "#5A625C", "fontSize": 11},
                 "splitLine": {"lineStyle": {"color": "#E6E8E2"}},
                 "splitArea": {"areaStyle": {"color": ["#FCFCFB", "#F7F6F1"]}},
@@ -341,10 +396,7 @@ def csv_to_chart(
                     "data": [
                         {
                             "name": category,
-                            "value": [
-                                _number(row.get(column)) or 0
-                                for column in series_columns
-                            ],
+                            "value": [_number(row.get(column)) or 0 for column in series_columns],
                         }
                         for category, row in zip(categories, rows, strict=False)
                     ],
@@ -352,18 +404,12 @@ def csv_to_chart(
             ],
             "animationDuration": 400,
         }
-        caption = (
-            f"图 1. {title}：{len(rows)} 组样本在 "
-            f"{'、'.join(series_columns)} 上的雷达对比。"
-        )
+        caption = f"图 1. {title}：{len(rows)} 组样本在 {'、'.join(series_columns)} 上的雷达对比。"
         return ChartResponse(
             option=option,
             caption=caption,
             columns=columns,
-            rows=[
-                {column: _cell(row.get(column)) for column in columns}
-                for row in rows[:50]
-            ],
+            rows=[{column: _cell(row.get(column)) for column in columns} for row in rows],
         )
 
     option = {
@@ -412,16 +458,11 @@ def csv_to_chart(
         option=option,
         caption=caption,
         columns=columns,
-        rows=[
-            {column: _cell(row.get(column)) for column in columns}
-            for row in rows[:50]
-        ],
+        rows=[{column: _cell(row.get(column)) for column in columns} for row in rows],
     )
 
 
-async def csv_to_chart_llm(
-    csv_text: str, title: str, chart_type: str = "line"
-) -> ChartResponse:
+async def csv_to_chart_llm(csv_text: str, title: str, chart_type: str = "line") -> ChartResponse:
     base = csv_to_chart(csv_text, title, chart_type)
     if not settings.llm_configured:
         return base

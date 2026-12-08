@@ -30,8 +30,12 @@ def build_citation_graph(papers: list[Paper]) -> GraphResponse:
 
     stub_edges: list[GraphEdge] = []
     stub_meta: dict[str, GraphNode] = {}
+    unverified = 0
     for paper in papers:
         for reference in paper.references:
+            if not (reference.block_id or reference.authors or reference.year or reference.doi):
+                unverified += 1
+                continue
             target = _match_reference(reference, papers, title_to_id)
             if target is None and reference.title:
                 target = f"ref:{hashlib.sha1(reference.title.encode()).hexdigest()[:10]}"
@@ -78,6 +82,8 @@ def build_citation_graph(papers: list[Paper]) -> GraphResponse:
 
     cornerstone_titles = [node.title for node in ranked[:3] if node.is_cornerstone]
     summary = f"共 {len(nodes)} 个节点、{len(edges)} 条引用边；算法：{algorithm}。"
+    if unverified:
+        summary += f"{unverified} 条待核对的引用片段未自动连边。"
     if cornerstone_titles:
         summary += "基石论文：" + "、".join(cornerstone_titles) + "。"
 
@@ -168,9 +174,7 @@ def _pure_pagerank(
     ranks = {node_id: 1.0 / total for node_id in nodes}
     for _ in range(iterations):
         next_ranks = {node_id: (1.0 - damping) / total for node_id in nodes}
-        dangling = sum(
-            ranks[node_id] for node_id, targets in outgoing.items() if not targets
-        )
+        dangling = sum(ranks[node_id] for node_id, targets in outgoing.items() if not targets)
         for node_id, targets in outgoing.items():
             if not targets:
                 continue

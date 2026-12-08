@@ -58,7 +58,15 @@ def select_pages(parsed: ParsedPaper, limit: int) -> list[int]:
     # a long reference list from consuming the entire document extraction budget.
     selected = [1]
     for kind in (BlockKind.formula, BlockKind.table):
-        page = next((b.page for b in parsed.blocks if b.kind == kind), None)
+        page = next(
+            (
+                b.page
+                for b in parsed.blocks
+                if b.kind == kind
+                or (kind == BlockKind.table and re.match(r"^table\s+\d", b.text, re.I))
+            ),
+            None,
+        )
         if page and page not in selected:
             selected.append(page)
     priorities = [b.page for b in parsed.blocks if b.kind == BlockKind.reference]
@@ -94,6 +102,7 @@ def apply_page(parsed: ParsedPaper, number: int, width: float, height: float, da
         if isinstance(year, int) and 1900 <= year <= 2100:
             parsed.metadata["year"] = year
     count = 0
+    new_references = []
     items = data.get("items")
     for item in (items if isinstance(items, list) else [])[:100]:
         if not isinstance(item, dict):
@@ -141,14 +150,23 @@ def apply_page(parsed: ParsedPaper, number: int, width: float, height: float, da
         )
         if kind == "reference":
             index = item.get("index")
-            if not isinstance(index, int) or not 1 <= index <= 999:
-                continue
+            index = index if type(index) is int and 1 <= index <= 999 else None
             ref = reference_from_text(text, block, index)
-            parsed.references = [r for r in parsed.references if r.index != index]
-            parsed.references.append(ref)
+            new_references.append(ref)
         parsed.blocks.append(block)
         count += 1
     parsed.blocks.sort(key=lambda b: b.page)
+    for reference in new_references:
+        if reference.label or reference.index:
+            parsed.references = [
+                r
+                for r in parsed.references
+                if not (
+                    (reference.label and r.label == reference.label)
+                    or (reference.index and r.index == reference.index)
+                )
+            ]
+        parsed.references.append(reference)
     parsed.references.sort(key=lambda r: r.index if r.index is not None else 10000)
     indices = {r.index for r in parsed.references if r.index is not None}
     if indices:
@@ -190,6 +208,7 @@ async def enrich_document(
                 ],
                 max_tokens=3600,
                 temperature=0,
+                timeout=30,
             )
             if not raw:
                 raise ValueError("model unavailable")

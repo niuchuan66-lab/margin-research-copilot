@@ -117,19 +117,23 @@ def _payload(
     return payload
 
 
-def _budget(deadline: float, remaining_providers: int) -> float:
+def _budget(deadline: float, remaining_providers: int, timeout: float | None = None) -> float:
     remaining = max(0.001, deadline - time.monotonic())
-    return min(max(0.01, settings.llm_timeout), remaining / max(1, remaining_providers))
+    return min(max(0.01, timeout or settings.llm_timeout), remaining / max(1, remaining_providers))
 
 
 async def chat(
-    messages: list[dict[str, Any]], *, temperature: float = 0.1, max_tokens: int = 2000
+    messages: list[dict[str, Any]],
+    *,
+    temperature: float = 0.1,
+    max_tokens: int = 2000,
+    timeout: float | None = None,
 ) -> str | None:
     _last_call.set(CallInfo(reason="not_configured"))
     providers = [p for p in settings.llm_chain if _available(p)]
     if not providers:
         return None
-    total = max(0.01, getattr(settings, "llm_total_timeout", 30.0))
+    total = max(0.01, timeout or getattr(settings, "llm_total_timeout", 30.0))
     deadline = time.monotonic() + total
     try:
         client, semaphore = _client()
@@ -139,7 +143,7 @@ async def chat(
     try:
         async with asyncio.timeout(total), semaphore:
             for i, provider in enumerate(providers):
-                budget = _budget(deadline, len(providers) - i)
+                budget = _budget(deadline, len(providers) - i, timeout)
                 started = time.monotonic()
                 try:
                     async with asyncio.timeout(budget):

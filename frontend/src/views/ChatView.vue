@@ -4,6 +4,7 @@ import { RouterLink, useRouter } from 'vue-router'
 
 import AgentTrace from '@/components/AgentTrace.vue'
 import CitationChip from '@/components/CitationChip.vue'
+import ChartPreview from '@/components/ChartPreview.vue'
 import { formatAnswer } from '@/lib/format'
 import { useChatStore } from '@/stores/chat'
 import { usePapersStore } from '@/stores/papers'
@@ -83,6 +84,7 @@ function openCitation(citation: Citation): void {
               试试“BERT 与 Transformer Encoder 的承袭关系是什么？”
               或“训练用了多少块 GPU？”
             </p>
+
           </div>
         </div>
 
@@ -101,6 +103,9 @@ function openCitation(citation: Citation): void {
               message.content ||
               (message.pending ? (message.agent ? '正在执行任务…' : '正在检索原文…') : ''),
             )"></p>
+            <p v-if="message.role === 'assistant' && !message.pending && (!message.agent || message.citations.length)" class="faint" role="status">
+              {{ message.model === 'extractive-fallback' ? '原文摘录' : (message.grounded ? '证据检查通过' : '证据检查未全部通过，请结合原文核对') }}
+            </p>
             <div v-if="message.citations.length" class="citation-list">
               <CitationChip
                 v-for="citation in message.citations"
@@ -110,14 +115,14 @@ function openCitation(citation: Citation): void {
               />
             </div>
             <div v-if="message.artifacts.length" class="artifact-list">
-              <RouterLink
-                v-for="(artifact, index) in message.artifacts"
-                :key="`${artifact.paper_id ?? 'library'}-${index}`"
-                class="artifact-link"
-                to="/library"
-              >
-                {{ artifact.label }}
-              </RouterLink>
+              <template v-for="(artifact, index) in message.artifacts" :key="index">
+                <div v-if="artifact.kind === 'chart'" style="width:100%">
+                  <img v-if="artifact.preview_png" :src="`data:image/png;base64,${artifact.preview_png}`" :alt="artifact.label" style="max-width:100%" />
+                  <ChartPreview v-else-if="artifact.option" :option="artifact.option" />
+                  <p>{{ artifact.caption }}</p>
+                </div>
+                <RouterLink v-else class="artifact-link" :to="artifact.paper_id ? `/reader/${artifact.paper_id}` : '/library'">{{ artifact.label }}</RouterLink>
+              </template>
             </div>
             <AgentTrace :trace="message.trace" />
           </article>

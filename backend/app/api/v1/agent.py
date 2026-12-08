@@ -38,10 +38,7 @@ async def run(payload: AgentRunRequest) -> StreamingResponse:
                     "plan",
                     {
                         "intent": plan.intent,
-                        "steps": [
-                            {"tool": step.tool, "args": step.args}
-                            for step in plan.steps
-                        ],
+                        "steps": [{"tool": step.tool, "args": step.args} for step in plan.steps],
                     },
                 )
                 context = ToolContext(
@@ -57,7 +54,7 @@ async def run(payload: AgentRunRequest) -> StreamingResponse:
                 await emit("citations", result.citations)
                 await emit(
                     "done",
-                    {"trace": result.trace, "model": result.model},
+                    {"trace": result.trace, "model": result.model, "grounded": result.grounded},
                 )
             except Exception as exc:
                 logger.exception("Agent run failed")

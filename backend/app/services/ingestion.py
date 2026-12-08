@@ -202,7 +202,7 @@ async def _parse_paper(job_id: str, paper_id: str, path: Path, paper: Paper) -> 
         from app.services.document_enrichment import enrich_document
 
         parsed = await enrich_document(path, parsed, progress)
-        parsed.metadata["parser_version"] = "0.3"
+        parsed.metadata["parser_version"] = "0.4"
         meta_title = " ".join(str(parsed.metadata.get("title") or "").split())
         title = (
             meta_title if _looks_like_title(meta_title) else _derive_title(parsed.blocks)

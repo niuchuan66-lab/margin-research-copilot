@@ -14,6 +14,12 @@ const survey = ref('')
 const futureWork = ref<FutureWorkItem[]>([])
 const loading = ref(false)
 const futureLoading = ref(false)
+const hideAddressed = ref(true)
+const visibleFutureWork = computed(() => futureWork.value.filter(item => !hideAddressed.value || item.validation_status !== 'addressed'))
+const directionLabels: Record<string, string> = {
+  not_checked: '尚未核查后续研究', addressed: '已有后续解决证据', partial: '已有部分进展',
+  unconfirmed: '未发现直接解决证据', unavailable: '暂无法核查',
+}
 const failure = ref('')
 
 const cornerstones = computed(
@@ -62,14 +68,14 @@ async function generateSurvey(): Promise<void> {
   }
 }
 
-async function generateFutureWork(): Promise<void> {
+async function generateFutureWork(validate = false): Promise<void> {
   if (!graph.value) {
     return
   }
   futureLoading.value = true
   failure.value = ''
   try {
-    const result = await api.futureWork(graph.value.graph_id)
+    const result = await api.futureWork(graph.value.graph_id, validate)
     futureWork.value = result.items
   } catch (error) {
     failure.value = errorMessage(error)
@@ -120,9 +126,12 @@ async function generateFutureWork(): Promise<void> {
             class="btn btn-ghost btn-small"
             type="button"
             :disabled="futureLoading"
-            @click="generateFutureWork"
+            @click="generateFutureWork(false)"
           >
             {{ futureLoading ? '提取中…' : '提取未来方向' }}
+          </button>
+          <button class="btn btn-ghost btn-small" :disabled="futureLoading" @click="generateFutureWork(true)">
+            {{ futureLoading ? '核查中…' : '核查后续研究' }}
           </button>
         </div>
       </div>
@@ -178,15 +187,21 @@ async function generateFutureWork(): Promise<void> {
       <div v-if="futureWork.length" class="panel survey-panel">
         <div class="panel-head">
           <span class="panel-title">未来方向</span>
-          <span class="mono faint">已按相似度合并 · 需人工核对</span>
+          <label class="faint"><input v-model="hideAddressed" type="checkbox" /> 隐藏已有解决证据的方向</label>
         </div>
         <div class="future-list">
-          <article v-for="item in futureWork" :key="`${item.paper_id}-${item.page}`" class="future-item">
+          <p class="faint">依据检索到的后续论文摘要核查；“未发现”仍需进一步查证。已核查 {{ futureWork.filter(i => i.checked_at).length }} 条。</p>
+          <article v-for="item in visibleFutureWork" :key="`${item.paper_id}-${item.page}-${item.idea}`" class="future-item">
             <div class="row">
               <strong>{{ item.paper_title ?? item.paper_id }}</strong>
               <span class="mono faint">p.{{ item.page }} · {{ item.year ?? '年份未明确' }}</span>
             </div>
             <p class="muted">{{ item.evidence }}</p>
+            <p class="faint">{{ directionLabels[item.validation_status ?? 'not_checked'] }}<template v-if="item.validation_reason"> · {{ item.validation_reason }}</template></p>
+            <blockquote v-for="work in item.later_evidence ?? []" :key="work.title">
+              <a :href="work.url ?? undefined" target="_blank" rel="noreferrer">{{ work.title }}（{{ work.year }}）</a>
+              <p>{{ work.quote }}</p><small>{{ work.reason }}</small>
+            </blockquote>
           </article>
         </div>
       </div>

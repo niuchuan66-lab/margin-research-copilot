@@ -1,6 +1,6 @@
 [project]
 name = "margin-api"
-version = "0.3.0"
+version = "0.4.0"
 description = "Margin — a research copilot for reading, tracing and writing with papers"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }
@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 runtime = [
+  "matplotlib>=3.9,<4",
   "pypdfium2>=4.30", "pypdf>=5.0", "rapidocr-onnxruntime>=1.4",
   "wordninja>=2.0", "pillow>=10.0", "langgraph>=0.2",
 ]

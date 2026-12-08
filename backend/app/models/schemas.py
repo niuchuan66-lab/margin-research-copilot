@@ -56,6 +56,7 @@ class Reference(BaseModel):
     arxiv_id: str | None = None
     raw: str | None = None
     index: int | None = None
+    label: str | None = None
     page: int | None = None
     block_id: str | None = None
     bbox: list[float] | None = None
@@ -236,6 +237,7 @@ class DiscoveryHit(BaseModel):
 class RecommendRequest(BaseModel):
     paper_ids: list[str] = Field(default_factory=list)
     limit: int = Field(default=8, ge=1, le=30)
+    user_id: str = Field(default="default", pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class GraphBuildRequest(BaseModel):
@@ -254,6 +256,12 @@ class FutureWorkItem(BaseModel):
     year: int | None = None
     page: int
     evidence: str
+    validation_status: Literal[
+        "not_checked", "addressed", "partial", "unconfirmed", "unavailable"
+    ] = "not_checked"
+    validation_reason: str | None = None
+    later_evidence: list[dict] = Field(default_factory=list)
+    checked_at: float | None = None
 
 
 class FutureWorkResponse(BaseModel):
@@ -303,7 +311,7 @@ class OutlineResponse(BaseModel):
 
 
 class FigureRequest(BaseModel):
-    kind: Literal["mermaid", "graphviz", "tikz"] = "mermaid"
+    kind: Literal["mermaid", "graphviz", "tikz", "matplotlib"] = "mermaid"
     spec: str = Field(min_length=1, max_length=4000)
 
 
@@ -313,9 +321,9 @@ class FigureResponse(BaseModel):
 
 
 class ChartRequest(BaseModel):
-    csv: str = Field(min_length=3)
-    title: str = "Figure"
-    chart_type: Literal["line", "bar", "radar"] = "line"
+    csv: str = Field(min_length=3, max_length=200000)
+    title: str = Field(default="Figure", max_length=300)
+    chart_type: Literal["line", "bar", "radar", "radar3d"] = "line"
 
 
 class ChartResponse(BaseModel):
@@ -323,6 +331,7 @@ class ChartResponse(BaseModel):
     caption: str
     columns: list[str] = Field(default_factory=list)
     rows: list[dict[str, str]] = Field(default_factory=list)
+    preview_png: str | None = None
 
 
 class HealthResponse(BaseModel):

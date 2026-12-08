@@ -14,6 +14,7 @@ export interface ChatMessage {
   model?: string
   pending?: boolean
   agent?: boolean
+  grounded?: boolean
 }
 
 function uid(): string {
@@ -113,17 +114,19 @@ export const useChatStore = defineStore('chat', () => {
           },
           onToolResult: ({ tool, ok, summary, artifacts }) => {
             assistant.trace.push(`工具 ${tool} ${ok ? '完成' : '失败'}：${summary}`)
-            assistant.artifacts = artifacts ?? []
+            assistant.artifacts.push(...(artifacts ?? []))
           },
+          onReplan: ({ intent }) => { assistant.trace.push(`重新规划：${intent}`) },
           onAnswer: ({ answer }) => {
             assistant.content = answer
           },
           onCitations: (citations) => {
             assistant.citations = citations
           },
-          onDone: ({ trace, model }) => {
+          onDone: ({ trace, model, grounded }) => {
             assistant.trace = trace
             assistant.model = model
+            assistant.grounded = grounded
             assistant.pending = false
           },
           onError: ({ message }) => {
@@ -143,9 +146,10 @@ export const useChatStore = defineStore('chat', () => {
           onToken: ({ text: piece }) => {
             assistant.content += piece
           },
-          onDone: ({ trace, model }) => {
+          onDone: ({ trace, model, grounded }) => {
             assistant.trace = trace
             assistant.model = model
+            assistant.grounded = grounded
             assistant.pending = false
           },
         }, activeController.signal)

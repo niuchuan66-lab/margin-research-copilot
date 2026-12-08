@@ -73,10 +73,12 @@ async def survey(graph_id: str) -> SurveyResponse:
 
 
 @router.post("/{graph_id}/future-work", response_model=FutureWorkResponse)
-def future_work(graph_id: str) -> FutureWorkResponse:
+async def future_work(graph_id: str, validate: bool = False) -> FutureWorkResponse:
     graph = get_graph(graph_id)
     if graph is None:
         raise HTTPException(status_code=404, detail="图谱不存在")
-    return FutureWorkResponse(
-        graph_id=graph_id, items=future_work_items(graph)
-    )
+    if validate:
+        from app.services.novelty import validate_directions
+
+        return FutureWorkResponse(graph_id=graph_id, items=await validate_directions(graph))
+    return FutureWorkResponse(graph_id=graph_id, items=future_work_items(graph))

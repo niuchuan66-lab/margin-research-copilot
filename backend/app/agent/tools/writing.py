@@ -23,7 +23,7 @@ class WritingOutlineArgs(BaseModel):
 class WritingChartArgs(BaseModel):
     csv: str = Field(min_length=3, max_length=20000)
     title: str = Field(default="Figure", max_length=200)
-    chart_type: Literal["line", "bar", "radar"] = "line"
+    chart_type: Literal["line", "bar", "radar", "radar3d"] = "line"
 
 
 class WritingOutlineTool(Tool):
@@ -37,20 +37,12 @@ class WritingOutlineTool(Tool):
             papers = [paper_store.get(paper_id) for paper_id in outline_args.paper_ids]
             papers = [paper for paper in papers if paper is not None]
         elif context.paper_ids:
-            papers = [
-                paper_store.get(paper_id) for paper_id in context.paper_ids
-            ]
+            papers = [paper_store.get(paper_id) for paper_id in context.paper_ids]
             papers = [paper for paper in papers if paper is not None]
         else:
-            papers = [
-                paper
-                for paper in paper_store.list()
-                if paper.status.value == "ready"
-            ][:8]
+            papers = [paper for paper in paper_store.list() if paper.status.value == "ready"][:8]
         try:
-            outline = await build_outline_llm(
-                outline_args.idea, papers, outline_args.language
-            )
+            outline = await build_outline_llm(outline_args.idea, papers, outline_args.language)
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("writing.outline failed: %s", exc)
             return ToolResult(ok=False, summary=f"大纲生成失败：{exc}")
@@ -80,9 +72,7 @@ class WritingChartTool(Tool):
     async def run(self, args: BaseModel, context: ToolContext) -> ToolResult:
         chart_args: WritingChartArgs = args  # type: ignore[assignment]
         try:
-            chart = await csv_to_chart_llm(
-                chart_args.csv, chart_args.title, chart_args.chart_type
-            )
+            chart = await csv_to_chart_llm(chart_args.csv, chart_args.title, chart_args.chart_type)
         except ValueError as exc:
             return ToolResult(ok=False, summary=str(exc))
         except Exception as exc:  # pragma: no cover - defensive
@@ -91,6 +81,15 @@ class WritingChartTool(Tool):
         return ToolResult(
             ok=True,
             summary=f"已生成 {chart_args.chart_type} 图：{chart.caption[:100]}",
+            artifacts=[
+                {
+                    "kind": "chart",
+                    "label": chart_args.title,
+                    "option": chart.option,
+                    "preview_png": chart.preview_png,
+                    "caption": chart.caption,
+                }
+            ],
             data={
                 "option": chart.option,
                 "caption": chart.caption,
