@@ -106,7 +106,7 @@ _LLM_PRIMARY = _LLM_CHAIN[0] if _LLM_CHAIN else None
 @dataclass(frozen=True)
 class Settings:
     app_name: str = os.getenv("APP_NAME", "Margin")
-    app_version: str = "0.4.3"
+    app_version: str = "0.4.4"
     app_env: str = os.getenv("APP_ENV", "development")
     api_prefix: str = os.getenv("API_PREFIX", "/api/v1")
     data_dir: Path = _env_path("DATA_DIR", "./data")

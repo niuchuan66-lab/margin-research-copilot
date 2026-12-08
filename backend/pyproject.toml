@@ -1,6 +1,6 @@
 [project]
 name = "margin-api"
-version = "0.4.3"
+version = "0.4.4"
 description = "Margin — a research copilot for reading, tracing and writing with papers"
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

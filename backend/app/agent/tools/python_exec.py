@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import httpx
 from pydantic import BaseModel, Field
@@ -13,6 +18,40 @@ from app.sandbox_runtime import run_code, validate_code
 
 TIMEOUT_SECONDS = 8.0
 logger = logging.getLogger(__name__)
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _stdlib_request(code: str, stdin: str) -> dict:
+    """Bounded alternative transport for gateways that reject the async client."""
+    request = Request(
+        settings.sandbox_url + "/execute",
+        data=json.dumps({"code": code, "stdin": stdin}).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 MarginSandbox/1.0",
+            "X-Margin-Sandbox-Token": settings.sandbox_token,
+        },
+    )
+    try:
+        with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=28) as response:
+            raw = response.read(40001)
+            if len(raw) > 40000:
+                raise ValueError("Oversized sandbox response")
+            return json.loads(raw)
+    except HTTPError as exc:
+        try:
+            failure = json.loads(exc.read(4096))
+            message = str(failure.get("Message", ""))[:300]
+            if settings.sandbox_token:
+                message = message.replace(settings.sandbox_token, "[redacted]")
+        except (ValueError, AttributeError):
+            message = "non-JSON gateway error"
+        logger.warning("Sandbox alternative failed (status=%s, message=%s)", exc.code, message)
+        raise
 
 
 class PythonExecArgs(BaseModel):
@@ -66,12 +105,19 @@ class PythonExecTool(Tool):
                     except ValueError:
                         origin = "gateway"
                 logger.warning(
-                    "Sandbox request failed (%s, status=%s, origin=%s)",
+                    "Sandbox request failed (%s, status=%s, origin=%s, host=%s)",
                     type(exc).__name__,
                     status,
                     origin,
+                    urlsplit(settings.sandbox_url).hostname,
                 )
-                return ToolResult(ok=False, summary="计算服务暂不可用，请稍后重试。")
+                if status == 403 and origin.startswith("gateway"):
+                    try:
+                        result = await asyncio.to_thread(_stdlib_request, args.code, args.stdin)
+                    except (OSError, ValueError):
+                        return ToolResult(ok=False, summary="计算服务暂不可用，请稍后重试。")
+                else:
+                    return ToolResult(ok=False, summary="计算服务暂不可用，请稍后重试。")
         elif settings.python_local_enabled and settings.app_env in {"development", "test"}:
             result = await run_code(args.code, args.stdin, timeout=TIMEOUT_SECONDS)
         else:

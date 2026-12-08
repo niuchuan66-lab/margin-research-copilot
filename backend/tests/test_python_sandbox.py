@@ -141,3 +141,49 @@ def test_large_single_write_is_drained_after_output_limit() -> None:
     result = asyncio.run(run())
     assert result.ok
     assert len(result.data["stdout"].encode()) < 9000
+
+
+def test_gateway_transport_fallback_keeps_worker_authentication(monkeypatch) -> None:
+    import httpx
+
+    from app.agent.tools import python_exec
+
+    payload = {"Code": "gateway_rejected"}
+    calls = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def post(self, url, **kwargs):
+            request = httpx.Request("POST", url)
+            return httpx.Response(403, request=request, json=payload)
+
+    def alternative(code, stdin):
+        calls.append(code)
+        return {"ok": True, "stdout": "6\n", "summary": "输出：6"}
+
+    monkeypatch.setattr(
+        python_exec,
+        "settings",
+        replace(
+            settings,
+            app_env="production",
+            sandbox_url="https://worker.example",
+            sandbox_token="secret",
+        ),
+    )
+    monkeypatch.setattr(python_exec.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(python_exec, "_stdlib_request", alternative)
+    assert asyncio.run(_run("print(6)")).ok
+    assert calls == ["print(6)"]
+    payload.clear()
+    payload["summary"] = "计算服务鉴权失败"
+    assert not asyncio.run(_run("print(6)")).ok
+    assert calls == ["print(6)"]
