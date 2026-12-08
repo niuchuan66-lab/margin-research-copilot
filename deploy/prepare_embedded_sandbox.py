@@ -69,6 +69,7 @@ def prepare(destination: Path):
     (destination / "tmp").chmod(0o1777)
     (destination / "dev").mkdir()
     (destination / "dev/null").touch(mode=0o666)
+    (destination / "dev/null").chmod(0o666)
     (destination / "runtime.json").write_text(json.dumps({"stdlib": str(stdlib)}))
     print("Prepared isolated Python runtime", flush=True)
 
