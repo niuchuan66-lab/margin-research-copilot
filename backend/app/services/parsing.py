@@ -12,8 +12,10 @@ import logging
 import re
 import uuid
 from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
-from typing import Any
+from threading import RLock
+from typing import Any, ParamSpec, TypeVar
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -25,6 +27,20 @@ logger = logging.getLogger(__name__)
 
 TEI_NS = {"tei": "http://www.tei-c.org/ns/1.0"}
 ProgressCallback = Callable[[str, int, int, str], None]
+_PDFIUM_LOCK = RLock()
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _serialized_pdfium(function: Callable[_P, _T]) -> Callable[_P, _T]:
+    """PDFium is process-global and unsafe even across different documents."""
+
+    @wraps(function)
+    def guarded(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        with _PDFIUM_LOCK:
+            return function(*args, **kwargs)
+
+    return guarded
 
 
 class ParseError(RuntimeError):
@@ -154,9 +170,7 @@ def _looks_like_formula(line: str) -> bool:
     if "=" in text and len(text) <= 80 and len(words) <= 4:
         return True
     mathy = sum(
-        1
-        for char in text
-        if char.isdigit() or char in _MATH_SYMBOLS or char in "()[]{}^_/\\"
+        1 for char in text if char.isdigit() or char in _MATH_SYMBOLS or char in "()[]{}^_/\\"
     )
     return mathy / dense >= 0.35 and math_hits >= 2
 
@@ -260,9 +274,7 @@ def _heading_depth(title: str) -> int:
     return 1
 
 
-def _update_sections(
-    stack: list[tuple[int, str]], title: str
-) -> list[str]:
+def _update_sections(stack: list[tuple[int, str]], title: str) -> list[str]:
     depth = _heading_depth(title)
     while stack and stack[-1][0] >= depth:
         stack.pop()
@@ -282,9 +294,7 @@ def _line_spans(text: str) -> list[tuple[str, int, int]]:
     return spans
 
 
-def _union_charboxes(
-    textpage: Any, start: int, end: int
-) -> list[float] | None:
+def _union_charboxes(textpage: Any, start: int, end: int) -> list[float] | None:
     """Union character boxes into one PDF-space bbox (bottom-left origin)."""
 
     limit = textpage.count_chars()
@@ -306,9 +316,7 @@ def _union_charboxes(
     return [round(left, 2), round(bottom, 2), round(right, 2), round(top, 2)]
 
 
-def _blocks_from_textpage(
-    textpage: Any, page_number: int, state: _DocState
-) -> list[Block]:
+def _blocks_from_textpage(textpage: Any, page_number: int, state: _DocState) -> list[Block]:
     """Emit blocks in reading order with bbox and heading hierarchy."""
 
     raw = textpage.get_text_range() or ""
@@ -341,9 +349,7 @@ def _blocks_from_textpage(
                     page_number,
                     text,
                     kind=BlockKind.table,
-                    bbox=_union_charboxes(
-                        textpage, pending_table[0][1], pending_table[-1][2]
-                    ),
+                    bbox=_union_charboxes(textpage, pending_table[0][1], pending_table[-1][2]),
                     bbox_space="bottom-left",
                     section_path=current_path(),
                 )
@@ -357,9 +363,7 @@ def _blocks_from_textpage(
         if not paragraphs:
             return
         text = "\n".join(item[0] for item in paragraphs)
-        bbox = _union_charboxes(
-            textpage, paragraphs[0][1], paragraphs[-1][2]
-        )
+        bbox = _union_charboxes(textpage, paragraphs[0][1], paragraphs[-1][2])
         path = current_path()
         for chunk in _split_text(text):
             blocks.append(
@@ -378,9 +382,7 @@ def _blocks_from_textpage(
         if not references:
             return
         text = " ".join(item[0] for item in references)
-        bbox = _union_charboxes(
-            textpage, references[0][1], references[-1][2]
-        )
+        bbox = _union_charboxes(textpage, references[0][1], references[-1][2])
         path = current_path()
         blocks.append(
             _block(
@@ -464,9 +466,7 @@ def _blocks_from_textpage(
     return blocks
 
 
-def _blocks_for_page(
-    page: Any, page_number: int, state: _DocState
-) -> list[Block]:
+def _blocks_for_page(page: Any, page_number: int, state: _DocState) -> list[Block]:
     textpage = page.get_textpage()
     try:
         return _blocks_from_textpage(textpage, page_number, state)
@@ -532,19 +532,23 @@ def _parse_with_docling(path: Path) -> ParsedPaper:
     )
 
 
+@_serialized_pdfium
 def _parse_with_pypdfium2(path: Path) -> ParsedPaper:
     import pypdfium2 as pdfium
 
     pdf = pdfium.PdfDocument(str(path))
-    blocks: list[Block] = []
-    state = _DocState()
-    for index in range(len(pdf)):
-        page = pdf[index]
-        try:
-            blocks.extend(_blocks_for_page(page, index + 1, state))
-        finally:
-            _close_page(page)
-    return ParsedPaper(pages=len(pdf), blocks=blocks, parse_engine="pypdfium2")
+    try:
+        blocks: list[Block] = []
+        state = _DocState()
+        for index in range(len(pdf)):
+            page = pdf[index]
+            try:
+                blocks.extend(_blocks_for_page(page, index + 1, state))
+            finally:
+                _close_page(page)
+        return ParsedPaper(pages=len(pdf), blocks=blocks, parse_engine="pypdfium2")
+    finally:
+        _close_page(pdf)
 
 
 def _restore_spaces(text: str) -> str:
@@ -598,6 +602,15 @@ def _close_page(page: Any) -> None:
             pass
 
 
+def _page_image(page: Any, scale: int = 2) -> Any:
+    bitmap = page.render(scale=scale)
+    try:
+        # Copy out of native memory before releasing the PDFium bitmap.
+        return bitmap.to_pil().convert("RGB").copy()
+    finally:
+        _close_page(bitmap)
+
+
 def _load_ocr_engine() -> tuple[str, Any] | None:
     try:
         from rapidocr_onnxruntime import RapidOCR
@@ -624,15 +637,12 @@ def _ocr_blocks_from_page(
 
     scale = 2
     height = page.get_size()[1]
-    image = page.render(scale=scale).to_pil().convert("RGB")
+    image = _page_image(page, scale)
     array = np.array(image)[:, :, ::-1]  # OpenCV/RapidOCR expects BGR
     blocks: list[Block] = []
     if engine_name == "rapidocr":
         result, _elapsed = engine(array)
-        lines = [
-            (item[0], _restore_spaces(str(item[1]).strip()))
-            for item in (result or [])
-        ]
+        lines = [(item[0], _restore_spaces(str(item[1]).strip())) for item in (result or [])]
     else:
         result = engine.ocr(array, cls=True)
         lines = [
@@ -708,18 +718,12 @@ def _parse_hybrid(
             skipped = len(ocr_indices)
         else:
             ocr_engine_name, engine = loaded
-            limit = (
-                len(ocr_indices)
-                if ocr_max_pages <= 0
-                else min(len(ocr_indices), ocr_max_pages)
-            )
+            limit = len(ocr_indices) if ocr_max_pages <= 0 else min(len(ocr_indices), ocr_max_pages)
             for position, page_index in enumerate(ocr_indices[:limit], start=1):
                 page = pdf[page_index]
                 try:
                     blocks.extend(
-                        _ocr_blocks_from_page(
-                            page, page_index, ocr_engine_name, engine, state
-                        )
+                        _ocr_blocks_from_page(page, page_index, ocr_engine_name, engine, state)
                     )
                 finally:
                     _close_page(page)
@@ -754,13 +758,12 @@ def _parse_hybrid(
     return ParsedPaper(
         pages=total,
         blocks=blocks,
-        parse_engine=(
-            f"pypdfium2+{ocr_engine_name}" if ocr_pages else "pypdfium2"
-        ),
+        parse_engine=(f"pypdfium2+{ocr_engine_name}" if ocr_pages else "pypdfium2"),
         metadata=metadata,
     )
 
 
+@_serialized_pdfium
 def _parse_with_rapidocr(path: Path) -> ParsedPaper:
     """Local OCR fallback for image-only PDFs (no system install needed)."""
 
@@ -769,63 +772,77 @@ def _parse_with_rapidocr(path: Path) -> ParsedPaper:
     from rapidocr_onnxruntime import RapidOCR
 
     pdf = pdfium.PdfDocument(str(path))
-    engine = RapidOCR()
-    blocks: list[Block] = []
-    for index in range(len(pdf)):
-        image = pdf[index].render(scale=2).to_pil().convert("RGB")
-        array = np.array(image)[:, :, ::-1]  # RapidOCR/OpenCV expects BGR
-        result, _elapsed = engine(array)
-        for item in result or []:
-            box = item[0]
-            text = _restore_spaces(str(item[1]).strip())
-            if not text:
-                continue
-            xs = [float(point[0]) for point in box]
-            ys = [float(point[1]) for point in box]
-            kind = BlockKind.heading if _is_heading(text) else _hint_kind(text)
-            blocks.append(
-                _block(
-                    index + 1,
-                    text,
-                    kind=kind,
-                    bbox=[min(xs), min(ys), max(xs), max(ys)],
-                    bbox_space="top-left",
+    try:
+        engine = RapidOCR()
+        blocks: list[Block] = []
+        for index in range(len(pdf)):
+            page = pdf[index]
+            try:
+                image = _page_image(page)
+            finally:
+                _close_page(page)
+            array = np.array(image)[:, :, ::-1]  # RapidOCR/OpenCV expects BGR
+            result, _elapsed = engine(array)
+            for item in result or []:
+                box = item[0]
+                text = _restore_spaces(str(item[1]).strip())
+                if not text:
+                    continue
+                xs = [float(point[0]) for point in box]
+                ys = [float(point[1]) for point in box]
+                kind = BlockKind.heading if _is_heading(text) else _hint_kind(text)
+                blocks.append(
+                    _block(
+                        index + 1,
+                        text,
+                        kind=kind,
+                        bbox=[min(xs), min(ys), max(xs), max(ys)],
+                        bbox_space="top-left",
+                    )
                 )
-            )
-    return ParsedPaper(pages=len(pdf), blocks=blocks, parse_engine="rapidocr")
+        return ParsedPaper(pages=len(pdf), blocks=blocks, parse_engine="rapidocr")
+    finally:
+        _close_page(pdf)
 
 
+@_serialized_pdfium
 def _parse_with_paddleocr(path: Path) -> ParsedPaper:
     import numpy as np
     import pypdfium2 as pdfium
     from paddleocr import PaddleOCR
 
     pdf = pdfium.PdfDocument(str(path))
-    ocr = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
-    blocks: list[Block] = []
-    for index in range(len(pdf)):
-        page = pdf[index]
-        image = page.render(scale=2).to_pil()
-        result = ocr.ocr(np.array(image), cls=True)
-        lines = result[0] if result else []
-        for line in lines or []:
-            points = line[0]
-            text, _score = line[1]
-            text = (text or "").strip()
-            if not text:
-                continue
-            xs = [float(point[0]) for point in points]
-            ys = [float(point[1]) for point in points]
-            blocks.append(
-                _block(
-                    index + 1,
-                    text,
-                    kind=_hint_kind(text),
-                    bbox=[min(xs), min(ys), max(xs), max(ys)],
-                    bbox_space="top-left",
+    try:
+        ocr = PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
+        blocks: list[Block] = []
+        for index in range(len(pdf)):
+            page = pdf[index]
+            try:
+                image = _page_image(page)
+            finally:
+                _close_page(page)
+            result = ocr.ocr(np.array(image), cls=True)
+            lines = result[0] if result else []
+            for line in lines or []:
+                points = line[0]
+                text, _score = line[1]
+                text = (text or "").strip()
+                if not text:
+                    continue
+                xs = [float(point[0]) for point in points]
+                ys = [float(point[1]) for point in points]
+                blocks.append(
+                    _block(
+                        index + 1,
+                        text,
+                        kind=_hint_kind(text),
+                        bbox=[min(xs), min(ys), max(xs), max(ys)],
+                        bbox_space="top-left",
+                    )
                 )
-            )
-    return ParsedPaper(pages=len(pdf), blocks=blocks, parse_engine="paddleocr")
+        return ParsedPaper(pages=len(pdf), blocks=blocks, parse_engine="paddleocr")
+    finally:
+        _close_page(pdf)
 
 
 _grobid_unavailable = False
@@ -841,14 +858,10 @@ def extract_references(
     references: list[Reference] = []
     if not _grobid_unavailable:
         try:
-            references = _extract_with_grobid(
-                path, grobid_url or settings.grobid_url
-            )
+            references = _extract_with_grobid(path, grobid_url or settings.grobid_url)
         except Exception as exc:
             _grobid_unavailable = True
-            logger.warning(
-                "GROBID reference extraction unavailable: %s", exc
-            )
+            logger.warning("GROBID reference extraction unavailable: %s", exc)
     if references:
         return references
     try:
@@ -901,12 +914,9 @@ def _guess_title(entry: str) -> str:
     """Pull a title out of a raw bibliography entry for graph labels."""
 
     text = re.sub(r"^\[\d+\]\s*", "", entry).strip()
-    parts = [
-        part.strip()
-        for part in re.split(r"(?<=[.!?])\s+", text)
-        if part.strip()
-    ]
+    parts = [part.strip() for part in re.split(r"(?<=[.!?])\s+", text) if part.strip()]
     if len(parts) > 1:
+
         def score(part: str) -> tuple[bool, bool, int]:
             words = part.split()
             return (
@@ -921,40 +931,31 @@ def _guess_title(entry: str) -> str:
     return text[:240]
 
 
-def _extract_references_from_text(
-    path: Path, max_tail_pages: int = 0
-) -> list[Reference]:
+@_serialized_pdfium
+def _extract_references_from_text(path: Path, max_tail_pages: int = 0) -> list[Reference]:
     import pypdfium2 as pdfium
 
     pdf = pdfium.PdfDocument(str(path))
     chunks: list[str] = []
-    start = max(0, len(pdf) - max_tail_pages) if max_tail_pages > 0 else 0
-    for index in range(start, len(pdf)):
-        page = pdf[index]
-        try:
-            chunks.append(_page_text(page))
-        finally:
-            _close_page(page)
-    close = getattr(pdf, "close", None)
-    if callable(close):
-        close()
+    try:
+        start = max(0, len(pdf) - max_tail_pages) if max_tail_pages > 0 else 0
+        for index in range(start, len(pdf)):
+            page = pdf[index]
+            try:
+                chunks.append(_page_text(page))
+            finally:
+                _close_page(page)
+    finally:
+        _close_page(pdf)
     full_text = "\n".join(chunks)
     match = re.search(r"(?:^|\n)\s*(References|REFERENCES|Bibliography|参考文献)\s*\n", full_text)
     if not match:
         return []
     tail = full_text[match.end() :].replace("\r\n", "\n")
-    parts = [
-        " ".join(part.split())
-        for part in re.split(r"(?=\[\d+\])", tail)
-        if part.strip()
-    ]
+    parts = [" ".join(part.split()) for part in re.split(r"(?=\[\d+\])", tail) if part.strip()]
     entries = [part for part in parts if len(part) >= 20]
     if len(entries) < 3:
-        entries = [
-            line.strip()
-            for line in tail.splitlines()
-            if len(line.strip()) >= 20
-        ]
+        entries = [line.strip() for line in tail.splitlines() if len(line.strip()) >= 20]
     references: list[Reference] = []
     for entry in entries[:120]:
         references.append(
@@ -967,6 +968,7 @@ def _extract_references_from_text(
     return references
 
 
+@_serialized_pdfium
 def parse_pdf(
     path: str | Path,
     progress: ProgressCallback | None = None,
@@ -984,9 +986,7 @@ def parse_pdf(
         try:
             parsed = _parse_with_docling(path)
         except Exception as docling_exc:
-            raise ParseError(
-                f"pypdfium2: {exc}; docling: {docling_exc}"
-            ) from exc
+            raise ParseError(f"pypdfium2: {exc}; docling: {docling_exc}") from exc
         parsed.references = extract_references(path)
         return parsed
 
@@ -1005,9 +1005,7 @@ def parse_pdf(
         parsed = _parse_hybrid(pdf, path, progress, ocr_limit)
         if not parsed.blocks:
             raise ParseError("没有提取到文本；扫描件需要安装 RapidOCR/PaddleOCR")
-        parsed.references = extract_references(
-            path, max_tail_pages=60 if total > 100 else 0
-        )
+        parsed.references = extract_references(path, max_tail_pages=60 if total > 100 else 0)
         return parsed
     finally:
         close = getattr(pdf, "close", None)

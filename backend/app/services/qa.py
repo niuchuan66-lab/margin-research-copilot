@@ -149,7 +149,11 @@ async def answer_from_hits(question: str, hits: list[tuple[Chunk, float]]) -> An
     if not answer:
         answer = _extractive_answer(question, hits)
         model = "extractive-fallback"
-    grounded, marker_count = _grounding_check(answer, citations)
+        # Copied source text can contain its own bibliography markers, e.g.
+        # [18]. Those are not generated links into our citation list.
+        grounded, marker_count = bool(citations), len(citations)
+    else:
+        grounded, marker_count = _grounding_check(answer, citations)
     return AnswerResponse(
         answer=answer,
         citations=citations,
@@ -206,7 +210,9 @@ async def stream_answer(
             answer = _extractive_answer(question, hits)
             pieces.append(answer)
             yield {"event": "token", "data": {"text": answer}}
-        grounded, marker_count = _grounding_check("".join(pieces), citations)
+            grounded, marker_count = bool(citations), len(citations)
+        else:
+            grounded, marker_count = _grounding_check("".join(pieces), citations)
         trace = [
             f"retrieve: {len(hits)} 个片段",
             f"answer: {model}",

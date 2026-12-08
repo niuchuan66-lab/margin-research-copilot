@@ -55,19 +55,23 @@ async def _answer(state: AgentState) -> AgentState:
 
 async def _verify(state: AgentState) -> AgentState:
     hits = state.get("hits", [])
-    source_text = "\n".join(chunk.text for chunk, _score in hits)
+    sources = {(chunk.paper_id, chunk.block_id): chunk.text for chunk, _score in hits}
     kept = []
     for citation in state.get("citations", []):
         quote = str(citation.get("quote", "")).strip()
-        if not quote or quote[:80] in source_text:
+        source = sources.get((citation.get("paper_id"), citation.get("block_id")), "")
+        if quote and quote in source:
             kept.append(citation)
     markers = [int(value) for value in re.findall(r"\[(\d{1,2})\]", state.get("answer", ""))]
     # Removing a citation would renumber later markers. Preserve the original
     # list and fail verification instead of silently changing its meaning.
     grounded = (
-        len(kept) == len(state.get("citations", []))
-        and bool(markers)
-        and all(1 <= value <= len(kept) for value in markers)
+        bool(kept)
+        and len(kept) == len(state.get("citations", []))
+        and (
+            state.get("model") == "extractive-fallback"
+            or (bool(markers) and all(1 <= value <= len(kept) for value in markers))
+        )
     )
     trace = [
         *state.get("trace", []),

@@ -97,14 +97,24 @@ def _unavailable(reason: str) -> None:
 
 
 def _payload(
-    model: str, messages: list[dict[str, str]], temperature: float, max_tokens: int
+    model: str,
+    messages: list[dict[str, str]],
+    temperature: float,
+    max_tokens: int,
+    *,
+    provider: LLMProvider | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    if provider and provider.name == "modelscope" and model.lower().startswith("qwen/"):
+        thinking = getattr(settings, "llm_enable_thinking", False)
+        payload["enable_thinking"] = thinking
+        payload["chat_template_kwargs"] = {"enable_thinking": thinking}
+    return payload
 
 
 def _budget(deadline: float, remaining_providers: int) -> float:
@@ -136,7 +146,9 @@ async def chat(
                         response = await client.post(
                             f"{provider.base_url.rstrip('/')}/chat/completions",
                             headers={"Authorization": f"Bearer {provider.api_key}"},
-                            json=_payload(provider.model, messages, temperature, max_tokens),
+                            json=_payload(
+                                provider.model, messages, temperature, max_tokens, provider=provider
+                            ),
                             timeout=budget,
                         )
                         response.raise_for_status()
@@ -181,7 +193,13 @@ async def stream_chat(
                             f"{provider.base_url.rstrip('/')}/chat/completions",
                             headers={"Authorization": f"Bearer {provider.api_key}"},
                             json={
-                                **_payload(provider.model, messages, temperature, max_tokens),
+                                **_payload(
+                                    provider.model,
+                                    messages,
+                                    temperature,
+                                    max_tokens,
+                                    provider=provider,
+                                ),
                                 "stream": True,
                             },
                             timeout=budget,
@@ -246,7 +264,13 @@ def probe(timeout: float = 8.0) -> tuple[str | None, float | None]:
                 response = client.post(
                     f"{provider.base_url.rstrip('/')}/chat/completions",
                     headers={"Authorization": f"Bearer {provider.api_key}"},
-                    json=_payload(provider.model, [{"role": "user", "content": "ping"}], 0, 1),
+                    json=_payload(
+                        provider.model,
+                        [{"role": "user", "content": "ping"}],
+                        0,
+                        1,
+                        provider=provider,
+                    ),
                     timeout=httpx.Timeout(budget, connect=min(2, budget)),
                 )
                 response.raise_for_status()

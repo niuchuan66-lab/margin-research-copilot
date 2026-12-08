@@ -14,7 +14,7 @@ from app.models.schemas import Block, DedupResult, Paper, PaperStatus
 from app.services.dedup import compare
 from app.services.indexing import index_paper, remove_paper_from_index
 from app.services.jobs import ParseJob, jobs
-from app.services.parsing import parse_pdf
+from app.services.parsing import _PDFIUM_LOCK, parse_pdf
 from app.store import paper_store
 
 logger = logging.getLogger(__name__)
@@ -29,18 +29,23 @@ class IngestionError(ValueError):
 
 
 def _check_page_limit(path: Path) -> None:
-    document = None
     try:
         try:
+            from pypdf import PdfReader
+        except ImportError:
             import pypdfium2 as pdfium
 
-            document = pdfium.PdfDocument(str(path))
-            pages = len(document)
-        except ImportError:
-            from pypdf import PdfReader
-
-            document = PdfReader(str(path))
-            pages = len(document.pages)
+            with _PDFIUM_LOCK:
+                document = pdfium.PdfDocument(str(path))
+                try:
+                    pages = len(document)
+                finally:
+                    document.close()
+        else:
+            # Avoid competing with native parsing, and close large input files
+            # before the accepted upload is moved to its permanent location.
+            with path.open("rb") as source:
+                pages = len(PdfReader(source).pages)
         if pages < 1:
             raise IngestionError("PDF 没有可读取的页面")
         if pages > settings.max_pdf_pages:
@@ -51,9 +56,6 @@ def _check_page_limit(path: Path) -> None:
         raise IngestionError("PDF 校验服务暂不可用", 503) from exc
     except Exception as exc:
         raise IngestionError("PDF 已损坏、加密或无法读取") from exc
-    finally:
-        if document is not None and callable(getattr(document, "close", None)):
-            document.close()
 
 
 async def ingest_pdf(
