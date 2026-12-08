@@ -11,6 +11,7 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    APP_ENV=production \
     FRONTEND_DIST=/app/frontend_dist \
     DATA_DIR=/mnt/workspace/data \
     UPLOAD_DIR=/mnt/workspace/data/uploads
@@ -29,6 +30,11 @@ RUN pip install --no-cache-dir \
 
 COPY backend/app ./app
 COPY --from=web /web/dist ./frontend_dist
+
+ARG BUILD_SHA=unknown
+ENV BUILD_SHA=$BUILD_SHA
+HEALTHCHECK --interval=30s --timeout=3s --start-period=60s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/api/v1/health/ready', timeout=2)"
 
 EXPOSE 7860
 

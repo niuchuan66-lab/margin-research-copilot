@@ -7,6 +7,7 @@ export interface StreamHandlers {
   onCitations?: (data: Citation[]) => void
   onToken?: (data: { text: string }) => void
   onDone?: (data: { grounded: boolean; trace: string[]; model: string }) => void
+  onError?: (data: { message: string }) => void
 }
 
 export interface AgentStreamHandlers {
@@ -30,6 +31,7 @@ async function readSse(body: ReadableStream<Uint8Array>, dispatch: Dispatch): Pr
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  let completed = false
 
   const parseFrame = (raw: string) => {
     let event = 'message'
@@ -45,24 +47,32 @@ async function readSse(body: ReadableStream<Uint8Array>, dispatch: Dispatch): Pr
       return
     }
     dispatch(event, JSON.parse(dataLines.join('\n')))
+    if (event === 'done') completed = true
   }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) {
-      break
-    }
-    buffer += decoder.decode(value, { stream: true })
-    const frames = buffer.split('\n\n')
-    buffer = frames.pop() ?? ''
-    for (const frame of frames) {
-      if (frame.trim()) {
-        parseFrame(frame)
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      buffer += decoder.decode(value, { stream: true })
+      buffer = buffer.replaceAll('\r\n', '\n')
+      const frames = buffer.split('\n\n')
+      buffer = frames.pop() ?? ''
+      for (const frame of frames) {
+        if (frame.trim()) {
+          parseFrame(frame)
+        }
       }
     }
-  }
-  if (buffer.trim()) {
-    parseFrame(buffer)
+    if (buffer.trim()) {
+      parseFrame(buffer)
+    }
+    if (!completed) throw new Error('连接已中断，请重试。')
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
   }
 }
 
@@ -70,9 +80,11 @@ export async function streamAnswer(
   question: string,
   paperIds: string[],
   handlers: StreamHandlers,
+  signal?: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${API_BASE}/qa/stream`, {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question, paper_ids: paperIds, top_k: 6 }),
   })
@@ -88,6 +100,8 @@ export async function streamAnswer(
       handlers.onToken?.(data as { text: string })
     } else if (event === 'done') {
       handlers.onDone?.(data as { grounded: boolean; trace: string[]; model: string })
+    } else if (event === 'error') {
+      handlers.onError?.(data as { message: string })
     }
   })
 }
@@ -96,9 +110,11 @@ export async function streamAgent(
   question: string,
   paperIds: string[],
   handlers: AgentStreamHandlers,
+  signal?: AbortSignal,
 ): Promise<void> {
   const response = await fetch(`${API_BASE}/agent/run`, {
     method: 'POST',
+    signal,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ question, paper_ids: paperIds }),
   })

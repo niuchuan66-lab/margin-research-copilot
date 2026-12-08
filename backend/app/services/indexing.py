@@ -6,8 +6,11 @@ import logging
 import math
 import re
 import uuid
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import wraps
+from threading import RLock
 from typing import Any
 
 from app.core.config import settings
@@ -105,10 +108,25 @@ def _dot(left: list[float], right: list[float]) -> float:
     return sum(a * b for a, b in zip(left, right, strict=False))
 
 
+def _locked(method):
+    @wraps(method)
+    def call(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return call
+
+
 class InMemoryIndex:
     """Deterministic fallback that keeps the whole flow demoable without services."""
 
     def __init__(self) -> None:
+        self._lock = RLock()
+        self._terms: dict[str, Counter] = {}
+        self._lengths: dict[str, int] = {}
+        self._postings: dict[str, set[str]] = {}
+        self._order: dict[str, int] = {}
+        self._sequence = 0
         self._chunks: dict[str, Chunk] = {}
         self._df: dict[str, int] = {}
         self._doc_count = 0
@@ -121,27 +139,49 @@ class InMemoryIndex:
     def _add_stats(self, chunks: Iterable[Chunk]) -> None:
         for chunk in chunks:
             tokens = _tokens(chunk.text)
+            self._terms[chunk.id] = Counter(tokens)
+            self._lengths[chunk.id] = len(tokens)
+            self._order[chunk.id] = self._sequence
+            self._sequence += 1
             self._doc_count += 1
             self._total_len += len(tokens)
             for token in set(tokens):
                 self._df[token] = self._df.get(token, 0) + 1
+                self._postings.setdefault(token, set()).add(chunk.id)
 
     def _drop_stats(self, chunks: Iterable[Chunk]) -> None:
         for chunk in chunks:
-            tokens = _tokens(chunk.text)
+            terms = self._terms.pop(chunk.id, {})
+            length = self._lengths.pop(chunk.id, 0)
+            self._order.pop(chunk.id, None)
             self._doc_count = max(0, self._doc_count - 1)
-            self._total_len = max(0, self._total_len - len(tokens))
-            for token in set(tokens):
+            self._total_len = max(0, self._total_len - length)
+            for token in terms:
+                posting = self._postings.get(token, set())
+                posting.discard(chunk.id)
+                if not posting:
+                    self._postings.pop(token, None)
                 count = self._df.get(token, 0)
                 if count <= 1:
                     self._df.pop(token, None)
                 else:
                     self._df[token] = count - 1
 
+    def _candidates(self, tokens: Iterable[str], paper_ids: list[str] | None):
+        matched: set[str] = set()
+        for token in tokens:
+            matched.update(self._postings.get(token, ()))
+        allowed = set(paper_ids or [])
+        for chunk_id in sorted(matched, key=self._order.__getitem__):
+            chunk = self._chunks[chunk_id]
+            if not allowed or chunk.paper_id in allowed:
+                yield chunk
+
     @property
     def _avgdl(self) -> float:
         return self._total_len / self._doc_count if self._doc_count else 0.0
 
+    @_locked
     def upsert_paper(self, paper: Paper) -> int:
         old_chunks = [chunk for chunk in self._chunks.values() if chunk.paper_id == paper.id]
         self._drop_stats(old_chunks)
@@ -161,6 +201,7 @@ class InMemoryIndex:
         self._add_stats(chunks)
         return len(chunks)
 
+    @_locked
     def search(
         self, query: str, paper_ids: list[str] | None = None, top_k: int = 6
     ) -> list[tuple[Chunk, float]]:
@@ -168,22 +209,19 @@ class InMemoryIndex:
         if not query_tokens:
             return []
         scored: list[tuple[Chunk, float]] = []
-        for chunk in self._chunks.values():
-            if paper_ids and chunk.paper_id not in paper_ids:
-                continue
-            chunk_tokens = _tokens(chunk.text)
-            if not chunk_tokens:
-                continue
-            overlap = sum(1 for token in chunk_tokens if token in query_tokens)
+        for chunk in self._candidates(query_tokens, paper_ids):
+            length = self._lengths[chunk.id]
+            overlap = sum(self._terms[chunk.id].get(token, 0) for token in query_tokens)
             if overlap == 0:
                 continue
-            score = overlap / math.sqrt(len(chunk_tokens) + 1)
+            score = overlap / math.sqrt(length + 1)
             if query.lower() in chunk.text.lower():
                 score += 0.5
             scored.append((chunk, score))
         scored.sort(key=lambda item: item[1], reverse=True)
         return scored[:top_k]
 
+    @_locked
     def search_bm25(
         self, query: str, paper_ids: list[str] | None = None, top_k: int = 6
     ) -> list[tuple[Chunk, float]]:
@@ -195,15 +233,9 @@ class InMemoryIndex:
         avgdl = self._avgdl or 1.0
         doc_count = self._doc_count
         scored: list[tuple[Chunk, float]] = []
-        for chunk in self._chunks.values():
-            if paper_ids and chunk.paper_id not in paper_ids:
-                continue
-            tokens = _tokens(chunk.text)
-            if not tokens:
-                continue
-            term_freq: dict[str, int] = {}
-            for token in tokens:
-                term_freq[token] = term_freq.get(token, 0) + 1
+        for chunk in self._candidates(query_tokens, paper_ids):
+            term_freq = self._terms[chunk.id]
+            length = self._lengths[chunk.id]
             score = 0.0
             for token in query_tokens:
                 df = self._df.get(token, 0)
@@ -211,9 +243,7 @@ class InMemoryIndex:
                 if df == 0 or freq == 0:
                     continue
                 idf = math.log(1.0 + (doc_count - df + 0.5) / (df + 0.5))
-                denominator = freq + BM25_K1 * (
-                    1 - BM25_B + BM25_B * len(tokens) / avgdl
-                )
+                denominator = freq + BM25_K1 * (1 - BM25_B + BM25_B * length / avgdl)
                 score += idf * (freq * (BM25_K1 + 1)) / denominator
             if score > 0:
                 scored.append((chunk, score))
@@ -240,9 +270,7 @@ class InMemoryIndex:
                 headers=headers,
             )
         response.raise_for_status()
-        rows = sorted(
-            response.json().get("data", []), key=lambda item: item.get("index", 0)
-        )
+        rows = sorted(response.json().get("data", []), key=lambda item: item.get("index", 0))
         return [[float(value) for value in row["embedding"]] for row in rows]
 
     def _ensure_vector_cache(self, paper_ids: list[str] | None) -> None:
@@ -300,9 +328,7 @@ class InMemoryIndex:
 
         overlap_hits = self.search(query, paper_ids=paper_ids, top_k=HYBRID_CANDIDATE_POOL)
         bm25_hits = self.search_bm25(query, paper_ids=paper_ids, top_k=HYBRID_CANDIDATE_POOL)
-        vector_hits = self._search_vector(
-            query, paper_ids=paper_ids, top_k=HYBRID_CANDIDATE_POOL
-        )
+        vector_hits = self._search_vector(query, paper_ids=paper_ids, top_k=HYBRID_CANDIDATE_POOL)
 
         merged: dict[tuple[str, str], dict[str, Any]] = {}
         for chunk, score in overlap_hits:
@@ -346,9 +372,11 @@ class InMemoryIndex:
         scored.sort(key=lambda item: item[1], reverse=True)
         return scored[:top_k]
 
+    @_locked
     def count(self) -> int:
         return len(self._chunks)
 
+    @_locked
     def remove_paper(self, paper_id: str) -> None:
         old_chunks = [chunk for chunk in self._chunks.values() if chunk.paper_id == paper_id]
         self._drop_stats(old_chunks)

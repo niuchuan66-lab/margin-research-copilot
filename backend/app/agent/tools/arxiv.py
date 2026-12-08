@@ -2,35 +2,25 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
-import uuid
-from pathlib import Path
 from typing import Any
 
 import httpx
 from pydantic import BaseModel, Field
 
 from app.agent.tools.base import Tool, ToolContext, ToolResult
-from app.core.config import settings
-from app.models.schemas import Paper, PaperStatus, ParsedPaper
+from app.models.schemas import Paper, PaperStatus
+from app.services import ingestion
 from app.services.discovery import search_arxiv
-from app.services.indexing import index_paper
-from app.services.jobs import jobs
-from app.services.parsing import parse_pdf
 from app.store import paper_store
 
 logger = logging.getLogger(__name__)
 
 _MAX_PDF_BYTES = 40 * 1024 * 1024
-_PARSE_WAIT_SECONDS = 120.0
+_PARSE_WAIT_SECONDS = 15.0
 
-_ARXIV_ID_RE = re.compile(
-    r"(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)", re.I
-)
-
-_background_parse_tasks: set[asyncio.Task[None]] = set()
+_ARXIV_ID_RE = re.compile(r"(\d{4}\.\d{4,5}(?:v\d+)?|[a-z\-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?)", re.I)
 
 
 class ArxivSearchArgs(BaseModel):
@@ -68,8 +58,7 @@ class ArxivSearchTool(Tool):
 class ArxivDownloadTool(Tool):
     name = "arxiv.download"
     description = (
-        "按 arXiv ID 或标题下载论文 PDF 并入库解析；"
-        "只允许 https://arxiv.org/pdf/<id> 这一种来源。"
+        "按 arXiv ID 或标题下载论文 PDF 并入库解析；只允许 https://arxiv.org/pdf/<id> 这一种来源。"
     )
     args_model = ArxivDownloadArgs
 
@@ -91,46 +80,31 @@ class ArxivDownloadTool(Tool):
                 data={"paper_id": existing.id, "exists": True},
             )
 
-        try:
-            content = await _download_pdf(arxiv_id)
-        except _DownloadError as exc:
-            return ToolResult(ok=False, summary=str(exc))
-
-        settings.ensure_dirs()
-        paper_id = uuid.uuid4().hex[:12]
-        path = settings.upload_dir / f"{paper_id}.pdf"
-        path.write_bytes(content)
-
         title = hit.title if hit is not None and hit.title else f"{arxiv_id}.pdf"
-        paper = Paper(
-            id=paper_id,
-            filename=f"{arxiv_id}.pdf",
-            title=title,
-            metadata={
-                "file_path": str(path),
-                "size_bytes": len(content),
-                "arxiv_id": arxiv_id,
-                "source": "arxiv",
-            },
-        )
-        paper_store.add(paper)
-        job = jobs.create(paper_id)
-        task = asyncio.create_task(_parse_background(job.id, paper_id, path))
-        _background_parse_tasks.add(task)
-        task.add_done_callback(_background_parse_tasks.discard)
         try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=_PARSE_WAIT_SECONDS)
-            state = "解析完成，可检索"
-        except TimeoutError:
-            state = "已下载，解析仍在后台进行，稍后可到书架查看"
+            paper = await _download_pdf(arxiv_id, title)
+            ingestion.schedule_parse(paper.id)
+            job = await ingestion.wait_for_parse(paper.id, _PARSE_WAIT_SECONDS)
+        except (ingestion.IngestionError, _DownloadError) as exc:
+            return ToolResult(ok=False, summary=str(exc))
+        paper_id = paper.id
+        if job is not None and job.status == "failed":
+            return ToolResult(
+                ok=False,
+                summary=f"论文已保存，但解析失败：{job.error}",
+                data={"paper_id": paper_id},
+            )
+        state = (
+            "解析完成，可检索"
+            if job and job.status == "done"
+            else "已下载，正在排队或解析，稍后可到书架查看"
+        )
 
         return ToolResult(
             ok=True,
             summary=f"arXiv {arxiv_id} 已下载入库：{state}",
             data={"paper_id": paper_id, "arxiv_id": arxiv_id, "title": title},
-            artifacts=[
-                {"kind": "library", "label": "去书架查看", "paper_id": paper_id}
-            ],
+            artifacts=[{"kind": "library", "label": "去书架查看", "paper_id": paper_id}],
         )
 
 
@@ -138,9 +112,7 @@ class _DownloadError(Exception):
     pass
 
 
-async def _resolve_target(
-    args: ArxivDownloadArgs, question: str
-) -> tuple[str | None, Any]:
+async def _resolve_target(args: ArxivDownloadArgs, question: str) -> tuple[str | None, Any]:
     if args.arxiv_id:
         cleaned = _clean_id(args.arxiv_id)
         if cleaned is None:
@@ -186,98 +158,36 @@ def _existing_paper(arxiv_id: str) -> Paper | None:
     )
 
 
-async def _download_pdf(arxiv_id: str) -> bytes:
+async def _download_pdf(arxiv_id: str, title: str) -> Paper:
     url = f"https://arxiv.org/pdf/{arxiv_id}"
     try:
-        async with httpx.AsyncClient(
-            follow_redirects=True, timeout=60
-        ) as client:
-            response = await client.get(url)
-            if response.status_code != 200:
-                raise _DownloadError(f"arXiv 下载失败：HTTP {response.status_code}")
-            if "text/html" in response.headers.get("content-type", ""):
-                base_id = arxiv_id.rsplit("v", 1)[0]
-                if base_id != arxiv_id:
-                    response = await client.get(f"https://arxiv.org/pdf/{base_id}")
+        async with httpx.AsyncClient(timeout=30, follow_redirects=False) as client:
+            for _ in range(5):
+                async with client.stream("GET", url) as response:
+                    if response.is_redirect:
+                        target = response.url.join(response.headers["location"])
+                        if target.scheme != "https" or target.host not in {
+                            "arxiv.org",
+                            "export.arxiv.org",
+                            "www.arxiv.org",
+                        }:
+                            raise _DownloadError("论文下载跳转到未授权来源")
+                        url = str(target)
+                        continue
                     if response.status_code != 200:
-                        raise _DownloadError(
-                            f"arXiv 下载失败：HTTP {response.status_code}"
-                        )
-                else:
-                    raise _DownloadError("arXiv 返回了网页而非 PDF，ID 可能无效")
-            length = response.headers.get("content-length")
-            if length and length.isdigit() and int(length) > _MAX_PDF_BYTES:
-                raise _DownloadError("PDF 超过 40MB 限制")
-            chunks: list[bytes] = []
-            received = 0
-            async for chunk in response.aiter_bytes(chunk_size=65536):
-                received += len(chunk)
-                if received > _MAX_PDF_BYTES:
-                    raise _DownloadError("PDF 超过 40MB 限制")
-                chunks.append(chunk)
-            return b"".join(chunks)
-    except _DownloadError:
+                        raise _DownloadError(f"arXiv 下载失败：HTTP {response.status_code}")
+                    if "text/html" in response.headers.get("content-type", ""):
+                        raise _DownloadError("arXiv 返回了网页而非 PDF，请核对论文 ID")
+                    return await ingestion.ingest_pdf(
+                        f"{arxiv_id.replace('/', '_')}.pdf",
+                        response.aiter_bytes(65536),
+                        title=title,
+                        max_bytes=_MAX_PDF_BYTES,
+                        metadata={"arxiv_id": arxiv_id, "source": "arxiv"},
+                    )
+        raise _DownloadError("论文下载重定向次数过多")
+    except (ingestion.IngestionError, _DownloadError):
         raise
     except Exception as exc:
-        raise _DownloadError(f"arXiv 下载失败：{exc}") from exc
-
-
-async def _parse_background(job_id: str, paper_id: str, path: Path) -> None:
-    paper = paper_store.get(paper_id)
-    if paper is None:
-        _fail_job(job_id, "论文不存在")
-        return
-
-    def progress(stage: str, current: int, total: int, message: str) -> None:
-        percent = round(min(current, total) / total * 100, 1) if total else 0.0
-        jobs.update(
-            job_id,
-            status="running",
-            stage=stage,
-            current=current,
-            total=total,
-            percent=percent,
-            message=message,
-        )
-
-    try:
-        parsed: ParsedPaper = await asyncio.to_thread(parse_pdf, path, progress)
-        updated = paper_store.update(
-            paper_id,
-            status=PaperStatus.ready,
-            pages=parsed.pages,
-            blocks=parsed.blocks,
-            references=parsed.references,
-            parse_engine=parsed.parse_engine,
-            metadata={**paper.metadata, **parsed.metadata, "file_path": str(path)},
-        )
-        if updated is None:
-            raise RuntimeError("论文不存在")
-        jobs.update(job_id, stage="index", message="建立检索索引")
-        await asyncio.to_thread(index_paper, updated)
-        jobs.update(
-            job_id,
-            status="done",
-            stage="done",
-            current=parsed.pages,
-            total=parsed.pages,
-            percent=100.0,
-            message=f"解析完成：{len(parsed.blocks)} 个文本块",
-        )
-    except Exception as exc:
-        paper_store.update(
-            paper_id,
-            status=PaperStatus.failed,
-            metadata={**paper.metadata, "parse_error": str(exc)},
-        )
-        _fail_job(job_id, str(exc))
-
-
-def _fail_job(job_id: str, error: str) -> None:
-    jobs.update(
-        job_id,
-        status="failed",
-        stage="failed",
-        error=error,
-        message=f"解析失败：{error}",
-    )
+        logger.warning("arXiv download failed (%s)", type(exc).__name__)
+        raise _DownloadError("arXiv 下载失败，请稍后重试") from exc

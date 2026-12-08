@@ -10,6 +10,7 @@ import { usePapersStore } from '@/stores/papers'
 const store = usePapersStore()
 const router = useRouter()
 const busy = ref(false)
+const uploadBatch = ref<{ name: string; state: string; error?: string }[]>([])
 const resolvingDedup = ref(false)
 const notice = ref('')
 const failure = ref('')
@@ -22,15 +23,32 @@ onMounted(() => {
   void store.fetchPapers()
 })
 
-async function handleFile(file: File): Promise<void> {
-  busy.value = true
-  notice.value = ''
+async function handleFiles(files: File[]): Promise<void> {
+  if (busy.value) return
   failure.value = ''
+  notice.value = ''
+  if (files.length > 20) {
+    failure.value = '每批最多导入 20 篇 PDF，请分批选择。'
+    return
+  }
+  uploadBatch.value = files.map((file) => ({ name: file.name, state: '等待导入' }))
+  busy.value = true
+  let succeeded = 0
   try {
-    const job = await store.uploadAndParse(file)
-    notice.value = `已开始解析（任务 ${job.job_id}）`
-  } catch (error) {
-    failure.value = errorMessage(error)
+    for (const [index, file] of files.entries()) {
+      const item = uploadBatch.value[index]
+      item.state = '正在上传'
+      try {
+        if (!file.name.toLowerCase().endsWith('.pdf')) throw new Error('只接受 PDF 文件')
+        await store.uploadAndParse(file)
+        item.state = '已加入解析队列'
+        succeeded += 1
+      } catch (error) {
+        item.state = '导入失败'
+        item.error = errorMessage(error)
+      }
+    }
+    notice.value = `已提交 ${succeeded}/${files.length} 篇论文，解析进度见下方书架。`
   } finally {
     busy.value = false
   }
@@ -100,7 +118,13 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
       <RouterLink class="btn btn-ghost btn-small" to="/discovery">去发现新论文</RouterLink>
     </header>
 
-    <UploadDropzone :busy="busy" @file="handleFile" />
+    <UploadDropzone :busy="busy" @files="handleFiles" />
+    <ul v-if="uploadBatch.length" class="upload-list" aria-live="polite">
+      <li v-for="(item, index) in uploadBatch" :key="index">
+        <span>{{ item.name }}</span>
+        <span :class="{ 'error-line': item.error }">{{ item.state }}{{ item.error ? `：${item.error}` : '' }}</span>
+      </li>
+    </ul>
 
     <p v-if="notice" class="notice-line">{{ notice }}</p>
     <p v-if="failure" class="error-line">{{ failure }}</p>
@@ -165,6 +189,9 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
             <td>
               <div class="status-cell">
                 <StatusTag :status="paper.status" />
+                <p v-for="warning in paper.warnings ?? []" :key="warning" class="parse-warning">
+                  {{ warning }}
+                </p>
                 <div
                   v-if="store.jobFor(paper.id) && store.jobFor(paper.id)?.status !== 'done'"
                   class="job"
@@ -210,6 +237,10 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
 </template>
 
 <style scoped>
+.upload-list { margin: 12px 0; padding: 0; list-style: none; font-size: 12px; }
+.upload-list li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; }
+.parse-warning { max-width: 260px; color: var(--oxblood); font-size: 12px; }
+
 .notice-line {
   margin-top: 10px;
   color: var(--petrol);

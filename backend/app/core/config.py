@@ -89,18 +89,12 @@ def build_llm_chain(env: Mapping[str, str]) -> tuple[LLMProvider, ...]:
         if fallback not in LLM_PRESETS:
             continue
         fallback_base, fallback_model = LLM_PRESETS[fallback]
-        fallback_base = (
-            env.get(f"{fallback.upper()}_BASE_URL", "").strip() or fallback_base
-        )
-        fallback_model = (
-            env.get(f"{fallback.upper()}_MODEL", "").strip() or fallback_model
-        )
+        fallback_base = env.get(f"{fallback.upper()}_BASE_URL", "").strip() or fallback_base
+        fallback_model = env.get(f"{fallback.upper()}_MODEL", "").strip() or fallback_model
         fallback_key = _provider_key(env, fallback)
         if not fallback_key or (fallback_base, fallback_model) in seen:
             continue
-        chain.append(
-            LLMProvider(fallback, fallback_base, fallback_key, fallback_model)
-        )
+        chain.append(LLMProvider(fallback, fallback_base, fallback_key, fallback_model))
         seen.add((fallback_base, fallback_model))
     return tuple(chain)
 
@@ -112,6 +106,7 @@ _LLM_PRIMARY = _LLM_CHAIN[0] if _LLM_CHAIN else None
 @dataclass(frozen=True)
 class Settings:
     app_name: str = os.getenv("APP_NAME", "Margin")
+    app_version: str = "0.2.0"
     app_env: str = os.getenv("APP_ENV", "development")
     api_prefix: str = os.getenv("API_PREFIX", "/api/v1")
     data_dir: Path = _env_path("DATA_DIR", "./data")
@@ -119,6 +114,7 @@ class Settings:
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "120"))
     max_pdf_pages: int = int(os.getenv("MAX_PDF_PAGES", "2000"))
     parse_concurrency: int = int(os.getenv("PARSE_CONCURRENCY", "2"))
+    parse_queue_limit: int = int(os.getenv("PARSE_QUEUE_LIMIT", "24"))
     docling_max_pages: int = int(os.getenv("DOCLING_MAX_PAGES", "60"))
     ocr_max_pages: int = int(os.getenv("OCR_MAX_PAGES", "80"))
 
@@ -133,11 +129,16 @@ class Settings:
     llm_provider: str = _LLM_PRIMARY.name if _LLM_PRIMARY else ""
     llm_base_url: str = _LLM_PRIMARY.base_url if _LLM_PRIMARY else ""
     llm_api_key: str = _LLM_PRIMARY.api_key if _LLM_PRIMARY else ""
-    llm_model: str = (
-        _LLM_PRIMARY.model if _LLM_PRIMARY else os.getenv("LLM_MODEL", "deepseek-chat")
-    )
+    llm_model: str = _LLM_PRIMARY.model if _LLM_PRIMARY else os.getenv("LLM_MODEL", "deepseek-chat")
     llm_chain: tuple[LLMProvider, ...] = _LLM_CHAIN
-    llm_timeout: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
+    llm_timeout: float = float(os.getenv("LLM_TIMEOUT_SECONDS", "15"))
+    llm_total_timeout: float = float(os.getenv("LLM_TOTAL_TIMEOUT_SECONDS", "30"))
+    llm_concurrency: int = int(os.getenv("LLM_CONCURRENCY", "6"))
+    sandbox_url: str = os.getenv("SANDBOX_URL", "").rstrip("/")
+    # Host execution is an explicit development opt-in; public deployments use
+    # the separate, resource-limited sandbox service.
+    python_local_enabled: bool = _env_bool("PYTHON_LOCAL_ENABLED", False)
+    demo_read_only: bool = _env_bool("DEMO_READ_ONLY", False)
     embedding_model: str = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
     # OpenAI-compatible embedding endpoint used by the optional hybrid-search
     # vector leg; the leg stays off unless EMBEDDING_BASE_URL is set.
@@ -147,9 +148,9 @@ class Settings:
 
     cors_origins: tuple[str, ...] = tuple(
         item.strip()
-        for item in os.getenv(
-            "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-        ).split(",")
+        for item in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(
+            ","
+        )
         if item.strip()
     )
 

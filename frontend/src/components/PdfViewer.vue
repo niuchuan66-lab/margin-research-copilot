@@ -33,9 +33,13 @@ let renderTask: { cancel: () => void; promise: Promise<unknown> } | null = null
 let resizeObserver: ResizeObserver | null = null
 let renderToken = 0
 let lastWidth = 0
+let highlightContext: { view: number[]; viewport: {
+  convertToViewportRectangle: (rect: number[]) => number[]
+} } | null = null
 
 async function load(): Promise<void> {
   state.value = 'loading'
+  highlightContext = null
   error.value = ''
   try {
     if (pdf) {
@@ -90,6 +94,7 @@ async function render(reason: 'page' | 'zoom' | 'resize' = 'page'): Promise<void
     if (token !== renderToken) {
       return
     }
+    highlightContext = { view: page.view, viewport: cssViewport }
     applyHighlight(page.view, cssViewport)
     state.value = 'ready'
     if (reason === 'resize') {
@@ -163,7 +168,9 @@ onBeforeUnmount(() => {
 watch(() => props.url, load)
 watch(() => props.page, () => void render('page'))
 watch(() => props.zoom, () => void render('zoom'))
-watch(() => props.highlight, () => void render('page'), { deep: true })
+watch(() => props.highlight, () => {
+  if (highlightContext) applyHighlight(highlightContext.view, highlightContext.viewport)
+}, { deep: true })
 </script>
 
 <template>

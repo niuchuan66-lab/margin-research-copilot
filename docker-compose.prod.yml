@@ -5,23 +5,32 @@ services:
     build:
       context: ./backend
       args:
-        EXTRAS: ".[parsing,rag,agent,db]"
+        EXTRAS: "${API_EXTRAS:-.[runtime]}"
     env_file:
       - .env
     environment:
+      APP_ENV: production
+      SANDBOX_URL: http://sandbox:8081
       DATA_DIR: /app/data
       UPLOAD_DIR: /app/data/uploads
-      QDRANT_URL: http://qdrant:6333
+      QDRANT_URL: ${QDRANT_INTERNAL_URL:-}
       DATABASE_URL: postgresql+asyncpg://margin:margin@postgres:5432/margin
       VALKEY_URL: redis://valkey:6379/0
-      GROBID_URL: http://grobid:8070
+      GROBID_URL: ${GROBID_INTERNAL_URL:-}
     volumes:
       - ./data:/app/data
     depends_on:
-      - qdrant
-      - postgres
-      - valkey
-      - grobid
+      - sandbox
+    restart: unless-stopped
+    networks:
+      - default
+      - isolated
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=2)"]
+      interval: 30s
+      timeout: 3s
+      start_period: 60s
+      retries: 3
 
   web:
     build:
@@ -29,14 +38,18 @@ services:
     ports:
       - "8080:80"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    restart: unless-stopped
 
   qdrant:
+    profiles: [advanced]
     image: qdrant/qdrant:v1.12.4
     volumes:
       - qdrant_data:/qdrant/storage
 
   postgres:
+    profiles: [advanced]
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: margin
@@ -46,14 +59,36 @@ services:
       - postgres_data:/var/lib/postgresql/data
 
   valkey:
+    profiles: [advanced]
     image: valkey/valkey:8-alpine
     volumes:
       - valkey_data:/data
 
   grobid:
+    profiles: [advanced]
     image: lfoppiano/grobid:0.8.1
+
+  sandbox:
+    build:
+      context: ./backend
+      dockerfile: sandbox/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 640m
+    cpus: 1.0
+    pids_limit: 32
+    networks: [isolated]
+
 
 volumes:
   qdrant_data:
   postgres_data:
   valkey_data:
+
+networks:
+  isolated:
+    internal: true

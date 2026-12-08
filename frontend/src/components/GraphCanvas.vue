@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import * as echarts from 'echarts'
+import * as echarts from '@/lib/charts'
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { GraphEdge, GraphNode } from '@/types'

@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import RLock
 
 from app.core.config import settings
-from app.models.schemas import Paper, PaperStatus, PaperSummary
+from app.models.schemas import Paper, PaperSummary
 
 logger = logging.getLogger(__name__)
 
@@ -26,14 +27,11 @@ class PaperStore:
         self._db_path = db_path or (settings.data_dir / "margin.db")
         try:
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(
-                self._db_path, check_same_thread=False, timeout=5
-            )
+            self._conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=5)
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.execute(
-                "CREATE TABLE IF NOT EXISTS papers ("
-                "id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+                "CREATE TABLE IF NOT EXISTS papers (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
             self._conn.commit()
             self._load()
@@ -51,18 +49,11 @@ class PaperStore:
             except Exception as exc:
                 logger.warning("Skipping corrupt paper row: %s", exc)
                 continue
-            if paper.status == PaperStatus.parsing:
-                paper = paper.model_copy(
-                    update={
-                        "status": PaperStatus.failed,
-                        "metadata": {
-                            **paper.metadata,
-                            "parse_error": "服务重启，解析任务中断",
-                        },
-                    }
-                )
-                self._persist(paper)
             self._papers[paper.id] = paper
+
+    @property
+    def persistent(self) -> bool:
+        return self._conn is not None
 
     def _persist(self, paper: Paper) -> None:
         if self._conn is None:
@@ -85,8 +76,8 @@ class PaperStore:
 
     def add(self, paper: Paper) -> Paper:
         with self._lock:
-            self._papers[paper.id] = paper
             self._persist(paper)
+            self._papers[paper.id] = paper
         return paper
 
     def get(self, paper_id: str) -> Paper | None:
@@ -111,6 +102,7 @@ class PaperStore:
                 pages=paper.pages,
                 parse_engine=paper.parse_engine,
                 created_at=paper.created_at,
+                warnings=paper.metadata.get("parse_warnings", []),
             )
             for paper in self.list()
         ]
@@ -120,19 +112,19 @@ class PaperStore:
             paper = self._papers.get(paper_id)
             if paper is None:
                 return None
-            updated = paper.model_copy(update=fields)
-            self._papers[paper_id] = updated
+            updated = paper.model_copy(update={**fields, "updated_at": datetime.now(UTC)})
             self._persist(updated)
+            self._papers[paper_id] = updated
             return updated
 
     def delete(self, paper_id: str) -> bool:
         with self._lock:
             if paper_id not in self._papers:
                 return False
-            del self._papers[paper_id]
             if self._conn is not None:
                 self._conn.execute("DELETE FROM papers WHERE id = ?", (paper_id,))
                 self._conn.commit()
+            del self._papers[paper_id]
             return True
 
 

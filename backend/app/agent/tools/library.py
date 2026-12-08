@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -44,7 +45,8 @@ class LibrarySearchTool(Tool):
     async def run(self, args: BaseModel, context: ToolContext) -> ToolResult:
         search_args: LibrarySearchArgs = args  # type: ignore[assignment]
         try:
-            hits = retrieve_hits(
+            hits = await asyncio.to_thread(
+                retrieve_hits,
                 search_args.query,
                 paper_ids=search_args.paper_ids or context.paper_ids or None,
                 top_k=search_args.top_k,
@@ -71,15 +73,14 @@ class LibrarySearchTool(Tool):
 
 class LibraryAnswerTool(Tool):
     name = "library.answer"
-    description = (
-        "基于本地论文库回答事实性问题，回答必须带引用标记 [n] 与原文页码。"
-    )
+    description = "基于本地论文库回答事实性问题，回答必须带引用标记 [n] 与原文页码。"
     args_model = LibraryAnswerArgs
 
     async def run(self, args: BaseModel, context: ToolContext) -> ToolResult:
         answer_args: LibraryAnswerArgs = args  # type: ignore[assignment]
         try:
-            hits = retrieve_hits(
+            hits = await asyncio.to_thread(
+                retrieve_hits,
                 answer_args.question,
                 paper_ids=answer_args.paper_ids or context.paper_ids or None,
                 top_k=answer_args.top_k,

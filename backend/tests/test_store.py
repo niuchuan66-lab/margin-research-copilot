@@ -36,7 +36,7 @@ def test_delete_persists_across_reload() -> None:
         reloaded.close()
 
 
-def test_interrupted_parse_is_marked_failed_on_reload() -> None:
+def test_interrupted_paper_keeps_recoverable_status_on_reload() -> None:
     with TemporaryDirectory() as tmp:
         db = Path(tmp) / "margin.db"
         store = PaperStore(db_path=db)
@@ -53,8 +53,7 @@ def test_interrupted_parse_is_marked_failed_on_reload() -> None:
         reloaded = PaperStore(db_path=db)
         paper = reloaded.get("p2")
         assert paper is not None
-        assert paper.status == PaperStatus.failed
-        assert "服务重启" in str(paper.metadata.get("parse_error", ""))
+        assert paper.status == PaperStatus.parsing
         reloaded.close()
 
 
@@ -76,6 +75,7 @@ def test_job_store_persists_and_marks_interrupted() -> None:
         reloaded = JobStore(db_path=db)
         latest = reloaded.latest_for_paper("p1")
         assert latest is not None
-        assert latest.status == "failed"
-        assert "服务重启" in str(latest.error)
+        assert latest.status == "queued"
+        assert latest.error is None
+        assert reloaded.pending() == [latest]
         reloaded.close()

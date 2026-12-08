@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-import app.api.v1.papers as papers_module
+import app.services.ingestion as papers_module
 from app.core.config import settings
 from app.main import app
 from app.services.jobs import JobStore
@@ -53,11 +53,7 @@ def test_unhandled_error_returns_request_id() -> None:
         failing_client = TestClient(app, raise_server_exceptions=False)
         response = failing_client.get("/_boom")
     finally:
-        added = next(
-            route
-            for route in app.routes
-            if getattr(route, "path", "") == "/_boom"
-        )
+        added = next(route for route in app.routes if getattr(route, "path", "") == "/_boom")
         app.routes.remove(added)
 
     assert response.status_code == 500
@@ -91,9 +87,7 @@ def test_upload_rejects_oversize(monkeypatch) -> None:
     assert response.status_code == 413
 
 
-def test_upload_page_limit_removes_file(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_upload_page_limit_removes_file(monkeypatch, tmp_path: Path) -> None:
     tmp_settings = replace(settings, upload_dir=tmp_path)
     monkeypatch.setattr(papers_module, "settings", tmp_settings)
 
@@ -106,9 +100,7 @@ def test_upload_page_limit_removes_file(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_upload_success_stores_file(
-    monkeypatch, tmp_path: Path
-) -> None:
+def test_upload_success_stores_file(monkeypatch, tmp_path: Path) -> None:
     store = PaperStore(tmp_path / "papers.db")
     monkeypatch.setattr(papers_module, "paper_store", store)
     monkeypatch.setattr(
@@ -158,10 +150,7 @@ async def test_parse_concurrency_is_capped(monkeypatch, tmp_path: Path) -> None:
     job_ids = [jobs_store.create("p1").id for _ in range(3)]
     try:
         await asyncio.gather(
-            *(
-                papers_module._run_parse(job_id, "p1", tmp_path / "p1.pdf")
-                for job_id in job_ids
-            )
+            *(papers_module._run_parse(job_id, "p1", tmp_path / "p1.pdf") for job_id in job_ids)
         )
     finally:
         store.close()

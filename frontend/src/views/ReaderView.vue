@@ -44,6 +44,10 @@ const trace = ref<string[]>([])
 const asking = ref(false)
 const loading = ref(false)
 const failure = ref('')
+const parseWarnings = computed(() => {
+  const values = paper.value?.metadata.parse_warnings
+  return Array.isArray(values) ? values.filter((v): v is string => typeof v === 'string') : []
+})
 const translations = ref<TranslatedBlock[]>([])
 const translating = ref(false)
 const highlightRefId = ref('')
@@ -363,6 +367,7 @@ function trimmedChangeText(change: VersionChange): string {
     </header>
 
     <p v-if="failure" class="error-line">{{ failure }}</p>
+    <p v-for="warning in parseWarnings" :key="warning" class="error-line">{{ warning }}</p>
     <div v-if="loading" class="empty">正在打开论文…</div>
 
     <div v-else class="reader-grid" :class="{ 'is-focus': focusMode }">

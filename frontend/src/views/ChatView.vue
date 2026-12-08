@@ -157,12 +157,16 @@ function openCitation(citation: Citation): void {
             <span class="faint mono">
               {{ selectedCount ? `检索 ${selectedCount} 篇` : '未选择论文时检索全部' }}
             </span>
+            <button v-if="chat.streaming" class="btn btn-ghost" type="button" @click="chat.stop()">
+              停止生成
+            </button>
             <button
+              v-else
               class="btn"
               type="submit"
-              :disabled="chat.streaming || !draft.trim()"
+              :disabled="!draft.trim()"
             >
-              {{ chat.streaming ? '生成中…' : '提问' }}
+              提问
             </button>
           </div>
         </form>

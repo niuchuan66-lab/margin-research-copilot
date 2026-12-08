@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.logging import configure_logging
+from app.services import ingestion, llm
 from app.services.indexing import index_paper
 from app.services.jobs import jobs
 from app.store import paper_store
@@ -24,9 +25,7 @@ logger = logging.getLogger(__name__)
 _frontend_raw = os.getenv("FRONTEND_DIST", "").strip()
 _frontend_dist = Path(_frontend_raw) if _frontend_raw else None
 _frontend_root = (
-    _frontend_dist.resolve()
-    if _frontend_dist is not None and _frontend_dist.exists()
-    else None
+    _frontend_dist.resolve() if _frontend_dist is not None and _frontend_dist.exists() else None
 )
 
 
@@ -41,14 +40,19 @@ async def lifespan(_app: FastAPI):
                 logger.info("Reindexed %s (%s chunks)", paper.id, count)
             except Exception as exc:
                 logger.warning("Reindex failed for %s: %s", paper.id, exc)
-    yield
-    paper_store.close()
-    jobs.close()
+    ingestion.resume_pending()
+    try:
+        yield
+    finally:
+        await ingestion.shutdown_parses()
+        await llm.close_client()
+        paper_store.close()
+        jobs.close()
 
 
 app = FastAPI(
     title=settings.app_name,
-    version="0.1.0",
+    version=settings.app_version,
     description=(
         "Research copilot API: PDF parsing, citation-grounded RAG, "
         "bilingual reading, discovery, citation graphs and writing helpers."
@@ -72,6 +76,14 @@ async def request_id_middleware(request: Request, call_next):
     request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
     request.state.request_id = request_id
     start = time.perf_counter()
+    if settings.demo_read_only and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        path = request.url.path.removeprefix(settings.api_prefix)
+        if path == "/papers" or path.startswith("/papers/") or path == "/agent/run":
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "当前为只读演示，请在个人部署中导入或修改论文。"},
+                headers={"X-Request-ID": request_id},
+            )
     response = await call_next(request)
     response.headers["X-Request-ID"] = request_id
     duration_ms = round((time.perf_counter() - start) * 1000, 1)
@@ -84,6 +96,11 @@ async def request_id_middleware(request: Request, call_next):
         request_id,
     )
     return response
+
+
+@app.exception_handler(ingestion.IngestionError)
+async def ingestion_error_handler(request: Request, exc: ingestion.IngestionError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
 
 @app.exception_handler(Exception)
@@ -103,7 +120,7 @@ def root():
         return FileResponse(_frontend_root / "index.html")
     return {
         "name": settings.app_name,
-        "version": "0.1.0",
+        "version": settings.app_version,
         "api": settings.api_prefix,
         "docs": "/docs",
     }

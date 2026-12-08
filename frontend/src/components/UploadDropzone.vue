@@ -1,25 +1,21 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 
-defineProps<{ busy?: boolean }>()
-const emit = defineEmits<{ file: [File] }>()
+const props = defineProps<{ busy?: boolean }>()
+const emit = defineEmits<{ files: [File[]] }>()
 const dragging = ref(false)
 
 function pick(event: Event): void {
   const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (file) {
-    emit('file', file)
-  }
+  const files = Array.from(input.files ?? [])
+  if (files.length && !props.busy) emit('files', files)
   input.value = ''
 }
 
 function drop(event: DragEvent): void {
   dragging.value = false
-  const file = event.dataTransfer?.files?.[0]
-  if (file) {
-    emit('file', file)
-  }
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (files.length && !props.busy) emit('files', files)
 }
 </script>
 
@@ -34,12 +30,13 @@ function drop(event: DragEvent): void {
     <input
       class="sr-only"
       type="file"
+      multiple
       accept="application/pdf"
       :disabled="busy"
       @change="pick"
     />
-    <span class="drop-title">{{ busy ? '正在解析…' : '把 PDF 放到这里' }}</span>
-    <span class="drop-note">单篇上传，解析后可检索、问答与建图谱</span>
+    <span class="drop-title">{{ busy ? '正在导入…' : '把 PDF 放到这里' }}</span>
+    <span class="drop-note">支持批量 PDF（每批最多 20 篇），解析后可检索、问答与建图谱</span>
   </label>
 </template>
 

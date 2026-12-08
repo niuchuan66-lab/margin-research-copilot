@@ -10,7 +10,7 @@ from app.agent.prompts import SYSTEM_PROMPT, build_user_prompt
 from app.core.config import settings
 from app.models.schemas import AnswerResponse, Citation
 from app.services.indexing import Chunk, get_index
-from app.services.llm import chat
+from app.services.llm import StreamInterrupted, chat, last_call, stream_chat
 from app.services.text import best_window
 from app.store import paper_store
 
@@ -76,9 +76,7 @@ def retrieve_hits(
 
     index = get_index()
     if not paper_ids or len(paper_ids) <= 1:
-        return expand_hits(
-            index.search_hybrid(question, paper_ids=paper_ids, top_k=top_k)
-        )
+        return expand_hits(index.search_hybrid(question, paper_ids=paper_ids, top_k=top_k))
     per_paper = max(3, top_k)
     buckets = [
         index.search_hybrid(question, paper_ids=[paper_id], top_k=per_paper)
@@ -92,9 +90,7 @@ def retrieve_hits(
     return expand_hits(interleaved, limit=max(18, 6 * len(paper_ids)))
 
 
-def _citations_from_hits(
-    hits: list[tuple[Chunk, float]], question: str
-) -> list[Citation]:
+def _citations_from_hits(hits: list[tuple[Chunk, float]], question: str) -> list[Citation]:
     return [
         Citation(
             paper_id=chunk.paper_id,
@@ -110,9 +106,7 @@ def _citations_from_hits(
     ]
 
 
-def _extractive_answer(
-    question: str, hits: list[tuple[Chunk, float]]
-) -> str:
+def _extractive_answer(question: str, hits: list[tuple[Chunk, float]]) -> str:
     if not hits:
         return "库中未找到足够依据。请先上传论文，或换一个更具体的问题。"
     lines = ["根据检索到的原文，最相关的内容如下："]
@@ -135,21 +129,23 @@ def _grounding_check(answer: str, citations: list[Citation]) -> tuple[bool, int]
         return False, 0
     markers = [int(value) for value in re.findall(r"\[(\d{1,2})\]", answer)]
     valid = [value for value in markers if 1 <= value <= len(citations)]
-    return bool(valid), len(valid)
+    return bool(valid) and len(valid) == len(markers), len(valid)
 
 
-async def answer_from_hits(
-    question: str, hits: list[tuple[Chunk, float]]
-) -> AnswerResponse:
+async def answer_from_hits(question: str, hits: list[tuple[Chunk, float]]) -> AnswerResponse:
     citations = _citations_from_hits(hits, question)
     context_blocks = [best_window(chunk.text, question, 1100) for chunk, _ in hits]
-    answer = await chat(
-        [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": build_user_prompt(question, context_blocks)},
-        ]
+    answer = (
+        await chat(
+            [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": build_user_prompt(question, context_blocks)},
+            ]
+        )
+        if hits
+        else None
     )
-    model = settings.llm_model
+    model = last_call().model if last_call().provider else settings.llm_model
     if not answer:
         answer = _extractive_answer(question, hits)
         model = "extractive-fallback"
@@ -171,7 +167,7 @@ async def answer_question(
     paper_ids: list[str] | None = None,
     top_k: int = 6,
 ) -> AnswerResponse:
-    hits = retrieve_hits(question, paper_ids=paper_ids, top_k=top_k)
+    hits = await asyncio.to_thread(retrieve_hits, question, paper_ids, top_k)
     response = await answer_from_hits(question, hits)
     trace = [
         f"plan: 在 {len(paper_ids) if paper_ids else '全部'} 篇论文中检索并作答",
@@ -187,23 +183,46 @@ async def stream_answer(
     paper_ids: list[str] | None = None,
     top_k: int = 6,
 ):
-    """Yield SSE-shaped dicts: {"event": ..., "data": ...}."""
-
+    """Forward model deltas immediately; citations retain stable IDs throughout."""
     yield {"event": "status", "data": {"stage": "retrieve"}}
-    response = await answer_question(question, paper_ids=paper_ids, top_k=top_k)
-    yield {
-        "event": "citations",
-        "data": [citation.model_dump() for citation in response.citations],
-    }
-    yield {"event": "status", "data": {"stage": "answer", "model": response.model}}
-    for piece in _chunk_text(response.answer):
-        yield {"event": "token", "data": {"text": piece}}
-        await asyncio.sleep(0)
-    yield {
-        "event": "done",
-        "data": {
-            "grounded": response.grounded,
-            "trace": response.trace,
-            "model": response.model,
-        },
-    }
+    try:
+        hits = await asyncio.to_thread(retrieve_hits, question, paper_ids, top_k)
+        citations = _citations_from_hits(hits, question)
+        yield {"event": "citations", "data": [c.model_dump() for c in citations]}
+        yield {"event": "status", "data": {"stage": "answer"}}
+        pieces: list[str] = []
+        if hits:
+            context = [best_window(chunk.text, question, 1100) for chunk, _ in hits]
+            async for piece in stream_chat(
+                [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": build_user_prompt(question, context)},
+                ]
+            ):
+                pieces.append(piece)
+                yield {"event": "token", "data": {"text": piece}}
+        model = last_call().model if pieces else "extractive-fallback"
+        if not pieces:
+            answer = _extractive_answer(question, hits)
+            pieces.append(answer)
+            yield {"event": "token", "data": {"text": answer}}
+        grounded, marker_count = _grounding_check("".join(pieces), citations)
+        trace = [
+            f"retrieve: {len(hits)} 个片段",
+            f"answer: {model}",
+            f"verify: {marker_count} 个有效引用标记（引用关联检查）",
+        ]
+        yield {"event": "done", "data": {"grounded": grounded, "trace": trace, "model": model}}
+    except StreamInterrupted as exc:
+        yield {"event": "error", "data": {"message": str(exc)}}
+        yield {
+            "event": "done",
+            "data": {"grounded": False, "trace": ["生成中断"], "model": last_call().model},
+        }
+    except Exception:
+        logger.exception("Streaming answer failed")
+        yield {"event": "error", "data": {"message": "问答暂不可用，请稍后重试。"}}
+        yield {
+            "event": "done",
+            "data": {"grounded": False, "trace": ["问答失败"], "model": "extractive-fallback"},
+        }

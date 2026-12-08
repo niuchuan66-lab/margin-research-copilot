@@ -1,28 +1,103 @@
-"""OpenAI-compatible chat helper with an ordered provider chain.
-
-The first configured provider is the primary; `LLM_FALLBACKS` appends further
-endpoints (typically free tiers). A 429, timeout or outage therefore degrades
-to the next provider instead of dropping straight to the extractive fallback.
-"""
+"""Bounded OpenAI-compatible generation, streaming and provider failover."""
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
+from collections.abc import AsyncIterator
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx
 
-from app.core.config import settings
+from app.core.config import LLMProvider, settings
 
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class CallInfo:
+    provider: str | None = None
+    model: str = "extractive-fallback"
+    reason: str | None = None
+
+
+_last_call: ContextVar[CallInfo | None] = ContextVar("llm_call", default=None)
+_clients: WeakKeyDictionary = WeakKeyDictionary()
+_circuits: dict[tuple[str, str], tuple[int, float]] = {}
+_availability: dict[str, Any] = {"state": "unknown", "checked_at": 0.0}
+
+
+class StreamInterrupted(RuntimeError):
+    """A partially delivered answer must never be joined to another provider."""
+
+
+def last_call() -> CallInfo:
+    return _last_call.get() or CallInfo()
+
+
+def service_status() -> dict[str, Any]:
+    if not settings.llm_chain:
+        return {"state": "unconfigured", "provider": None, "latency_ms": None}
+    state = dict(_availability)
+    if time.monotonic() - state.get("checked_at", 0) > 60:
+        state["state"] = "unknown"
+    return state
+
+
+def _client() -> tuple[httpx.AsyncClient, asyncio.Semaphore]:
+    loop = asyncio.get_running_loop()
+    if loop not in _clients:
+        _clients[loop] = (
+            httpx.AsyncClient(limits=httpx.Limits(max_connections=16)),
+            asyncio.Semaphore(max(1, getattr(settings, "llm_concurrency", 6))),
+        )
+    return _clients[loop]
+
+
+async def close_client() -> None:
+    pair = _clients.pop(asyncio.get_running_loop(), None)
+    if pair:
+        await pair[0].aclose()
+
+
+def _available(provider: LLMProvider) -> bool:
+    return _circuits.get((provider.base_url, provider.model), (0, 0))[1] <= time.monotonic()
+
+
+def _success(provider: LLMProvider, latency_ms: float) -> None:
+    _circuits.pop((provider.base_url, provider.model), None)
+    _last_call.set(CallInfo(provider.name, provider.model))
+    _availability.update(
+        state="ready",
+        provider=provider.name,
+        model=provider.model,
+        latency_ms=round(latency_ms, 1),
+        checked_at=time.monotonic(),
+    )
+
+
+def _failure(provider: LLMProvider, exc: Exception) -> None:
+    key = (provider.base_url, provider.model)
+    failures = _circuits.get(key, (0, 0))[0] + 1
+    _circuits[key] = (failures, time.monotonic() + 30 if failures >= 3 else 0)
+    # Exception text can contain upstream URLs or payloads. Keep logs bounded.
+    logger.warning("LLM provider %s failed (%s)", provider.name, type(exc).__name__)
+
+
+def _unavailable(reason: str) -> None:
+    _last_call.set(CallInfo(reason=reason))
+    _availability.update(
+        state="unavailable", provider=None, latency_ms=None, checked_at=time.monotonic()
+    )
+
+
 def _payload(
-    model: str,
-    messages: list[dict[str, str]],
-    temperature: float,
-    max_tokens: int,
+    model: str, messages: list[dict[str, str]], temperature: float, max_tokens: int
 ) -> dict[str, Any]:
     return {
         "model": model,
@@ -32,65 +107,152 @@ def _payload(
     }
 
 
+def _budget(deadline: float, remaining_providers: int) -> float:
+    remaining = max(0.001, deadline - time.monotonic())
+    return min(max(0.01, settings.llm_timeout), remaining / max(1, remaining_providers))
+
+
 async def chat(
-    messages: list[dict[str, str]],
-    *,
-    temperature: float = 0.1,
-    max_tokens: int = 2000,
+    messages: list[dict[str, str]], *, temperature: float = 0.1, max_tokens: int = 2000
 ) -> str | None:
-    if not settings.llm_chain:
+    _last_call.set(CallInfo(reason="not_configured"))
+    providers = [p for p in settings.llm_chain if _available(p)]
+    if not providers:
         return None
-    async with httpx.AsyncClient(timeout=settings.llm_timeout) as client:
-        for provider in settings.llm_chain:
-            try:
-                response = await client.post(
-                    f"{provider.base_url.rstrip('/')}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {provider.api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json=_payload(provider.model, messages, temperature, max_tokens),
-                )
-                response.raise_for_status()
-                payload: dict[str, Any] = response.json()
-                return payload["choices"][0]["message"]["content"]
-            except Exception as exc:
-                logger.warning(
-                    "LLM provider %s (%s) failed: %s",
-                    provider.name,
-                    provider.model,
-                    exc,
-                )
+    total = max(0.01, getattr(settings, "llm_total_timeout", 30.0))
+    deadline = time.monotonic() + total
+    try:
+        client, semaphore = _client()
+    except (ImportError, ValueError, httpx.HTTPError):
+        _unavailable("transport_unavailable")
+        return None
+    try:
+        async with asyncio.timeout(total), semaphore:
+            for i, provider in enumerate(providers):
+                budget = _budget(deadline, len(providers) - i)
+                started = time.monotonic()
+                try:
+                    async with asyncio.timeout(budget):
+                        response = await client.post(
+                            f"{provider.base_url.rstrip('/')}/chat/completions",
+                            headers={"Authorization": f"Bearer {provider.api_key}"},
+                            json=_payload(provider.model, messages, temperature, max_tokens),
+                            timeout=budget,
+                        )
+                        response.raise_for_status()
+                        content = response.json()["choices"][0]["message"]["content"]
+                        if not isinstance(content, str) or not content.strip():
+                            raise ValueError("empty completion")
+                    _success(provider, (time.monotonic() - started) * 1000)
+                    return content
+                except Exception as exc:
+                    _failure(provider, exc)
+    except TimeoutError:
+        pass
+    _unavailable("providers_unavailable")
     return None
 
 
+async def stream_chat(
+    messages: list[dict[str, str]], *, temperature: float = 0.1, max_tokens: int = 2000
+) -> AsyncIterator[str]:
+    _last_call.set(CallInfo(reason="not_configured"))
+    providers = [p for p in settings.llm_chain if _available(p)]
+    if not providers:
+        return
+    total = max(0.01, getattr(settings, "llm_total_timeout", 30.0))
+    deadline = time.monotonic() + total
+    try:
+        client, semaphore = _client()
+    except (ImportError, ValueError, httpx.HTTPError):
+        _unavailable("transport_unavailable")
+        return
+    delivered = False
+    try:
+        async with asyncio.timeout(total), semaphore:
+            for i, provider in enumerate(providers):
+                budget = _budget(deadline, len(providers) - i)
+                started = time.monotonic()
+                complete = False
+                try:
+                    async with asyncio.timeout(budget):
+                        async with client.stream(
+                            "POST",
+                            f"{provider.base_url.rstrip('/')}/chat/completions",
+                            headers={"Authorization": f"Bearer {provider.api_key}"},
+                            json={
+                                **_payload(provider.model, messages, temperature, max_tokens),
+                                "stream": True,
+                            },
+                            timeout=budget,
+                        ) as response:
+                            response.raise_for_status()
+                            async for line in response.aiter_lines():
+                                if not line.startswith("data:"):
+                                    continue
+                                data = line[5:].strip()
+                                if data == "[DONE]":
+                                    complete = True
+                                    break
+                                if not data:
+                                    continue
+                                event = json.loads(data)
+                                if event.get("error"):
+                                    raise ValueError("upstream stream error")
+                                for choice in event.get("choices", []):
+                                    text = choice.get("delta", {}).get("content")
+                                    if isinstance(text, str) and text:
+                                        delivered = True
+                                        _success(provider, (time.monotonic() - started) * 1000)
+                                        yield text
+                                    if choice.get("finish_reason") is not None:
+                                        complete = True
+                            if not complete or not delivered:
+                                raise ValueError("incomplete completion")
+                    return
+                except Exception as exc:
+                    _failure(provider, exc)
+                    if delivered:
+                        info = last_call()
+                        _unavailable("stream_interrupted")
+                        _last_call.set(CallInfo(info.provider, info.model, "stream_interrupted"))
+                        raise StreamInterrupted("回答生成中断，请重试。") from exc
+    except TimeoutError as exc:
+        if delivered:
+            raise StreamInterrupted("回答生成超时，请重试。") from exc
+    _unavailable("providers_unavailable")
+
+
 def probe(timeout: float = 8.0) -> tuple[str | None, float | None]:
-    """One-token round trip through the chain within a total time budget.
-
-    Free tiers need a few seconds to warm up, so the default budget is larger
-    than a paid provider's. Returns the provider that answered and its latency
-    in milliseconds; both are None when every provider is unreachable.
-    """
-
+    """Explicit deep probe, cached for 30s; normal health checks never spend tokens."""
     if not settings.llm_chain:
         return None, None
-    per_attempt = max(1.0, timeout / len(settings.llm_chain))
-    with httpx.Client(timeout=per_attempt) as client:
-        for provider in settings.llm_chain:
-            started = time.perf_counter()
+    if time.monotonic() - _availability.get("checked_at", 0) < 30:
+        return _availability.get("provider"), _availability.get("latency_ms")
+    deadline = time.monotonic() + timeout
+    try:
+        client = httpx.Client()
+    except (ImportError, ValueError, httpx.HTTPError):
+        _unavailable("transport_unavailable")
+        return None, None
+    with client:
+        for i, provider in enumerate(settings.llm_chain):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            budget = remaining / (len(settings.llm_chain) - i)
+            started = time.monotonic()
             try:
                 response = client.post(
                     f"{provider.base_url.rstrip('/')}/chat/completions",
                     headers={"Authorization": f"Bearer {provider.api_key}"},
-                    json=_payload(
-                        provider.model,
-                        [{"role": "user", "content": "ping"}],
-                        0.0,
-                        1,
-                    ),
+                    json=_payload(provider.model, [{"role": "user", "content": "ping"}], 0, 1),
+                    timeout=httpx.Timeout(budget, connect=min(2, budget)),
                 )
                 response.raise_for_status()
-                return provider.name, round((time.perf_counter() - started) * 1000, 1)
+                _success(provider, (time.monotonic() - started) * 1000)
+                return provider.name, _availability["latency_ms"]
             except Exception:
                 continue
+    _unavailable("probe_failed")
     return None, None

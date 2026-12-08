@@ -1,24 +1,32 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import socket
 import sys
 from urllib.parse import urlparse
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.models.schemas import HealthResponse
 from app.services.indexing import get_index
+from app.services.jobs import jobs
 from app.services.llm import probe as probe_llm
+from app.services.llm import service_status
+from app.store import paper_store
 
 router = APIRouter(tags=["health"])
 
 
 @router.get("/health", response_model=HealthResponse)
-def health() -> HealthResponse:
+def health(deep: bool = False) -> HealthResponse:
+    if deep:
+        probe_llm()
+    llm = service_status()
     capabilities = {
-        "llm": settings.llm_configured,
+        "llm": llm["state"] == "ready",
         "docling": _module_available("docling"),
         "paddleocr": _module_available("paddleocr"),
         "rapidocr": _module_available("rapidocr_onnxruntime"),
@@ -29,22 +37,46 @@ def health() -> HealthResponse:
         "networkx": _module_available("networkx"),
     }
     parsing_ready = any(
-        capabilities[name]
-        for name in ("docling", "paddleocr", "rapidocr", "pypdfium2")
+        capabilities[name] for name in ("docling", "paddleocr", "rapidocr", "pypdfium2")
     )
-    ok = parsing_ready and capabilities["networkx"]
+    persistent = paper_store.persistent and jobs.persistent
+    ok = parsing_ready and capabilities["networkx"] and persistent and llm["state"] == "ready"
     degraded = [name for name, ready in capabilities.items() if not ready]
-    llm_provider, llm_latency = probe_llm() if settings.llm_configured else (None, None)
     return HealthResponse(
         status="ok" if ok else "degraded",
         app=settings.app_name,
-        version="0.1.0",
+        version=settings.app_version,
         capabilities=capabilities,
         degraded=degraded,
         index_chunks=get_index().count(),
-        llm_provider=llm_provider,
-        llm_latency_ms=llm_latency,
+        llm_provider=llm.get("provider"),
+        llm_latency_ms=llm.get("latency_ms"),
+        llm_status=llm["state"],
+        storage_persistent=persistent,
+        build_sha=os.getenv("BUILD_SHA", "unknown"),
         memory_rss_mb=_rss_mb(),
+    )
+
+
+@router.get("/health/live")
+def live() -> dict:
+    return {"status": "ok"}
+
+
+@router.get("/health/ready")
+def ready(require_llm: bool = False) -> JSONResponse:
+    parsing = any(_module_available(name) for name in ("pypdfium2", "docling"))
+    core_ready = paper_store.persistent and jobs.persistent and parsing
+    llm = service_status()["state"]
+    available = core_ready and (not require_llm or llm == "ready")
+    return JSONResponse(
+        status_code=200 if available else 503,
+        content={
+            "ready": available,
+            "storage_persistent": paper_store.persistent,
+            "llm_status": llm,
+            "mode": "generative" if llm == "ready" else "extractive",
+        },
     )
 
 

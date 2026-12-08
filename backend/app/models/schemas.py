@@ -84,6 +84,7 @@ class PaperSummary(BaseModel):
     pages: int = 0
     parse_engine: str | None = None
     created_at: datetime
+    warnings: list[str] = Field(default_factory=list)
 
 
 class UploadResponse(BaseModel):
@@ -327,6 +328,9 @@ class HealthResponse(BaseModel):
     llm_provider: str | None = None
     llm_latency_ms: float | None = None
     memory_rss_mb: float | None = None
+    llm_status: str = "unknown"
+    storage_persistent: bool = False
+    build_sha: str = "unknown"
 
 
 UploadResponse.model_rebuild()

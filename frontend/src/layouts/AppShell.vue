@@ -41,7 +41,7 @@ const currentTitle = computed(() => String(route.meta.title ?? 'Margin'))
 
       <div class="rail-foot">
         <span class="rail-note">{{ workspaceLabel }}</span>
-        <span class="rail-version">v0.1</span>
+        <span class="rail-version">v0.2</span>
       </div>
     </aside>
 

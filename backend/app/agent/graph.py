@@ -7,6 +7,7 @@ without changing the API contract.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -27,7 +28,8 @@ async def _plan(state: AgentState) -> AgentState:
 
 
 async def _retrieve(state: AgentState) -> AgentState:
-    hits = retrieve_hits(
+    hits = await asyncio.to_thread(
+        retrieve_hits,
         state["question"],
         paper_ids=state.get("paper_ids") or None,
         top_k=state.get("top_k", 6),
@@ -40,9 +42,7 @@ async def _retrieve(state: AgentState) -> AgentState:
 
 
 async def _answer(state: AgentState) -> AgentState:
-    response = await answer_from_hits(
-        state["question"], state.get("hits", [])
-    )
+    response = await answer_from_hits(state["question"], state.get("hits", []))
     return {
         **state,
         "answer": response.answer,
@@ -61,18 +61,21 @@ async def _verify(state: AgentState) -> AgentState:
         quote = str(citation.get("quote", "")).strip()
         if not quote or quote[:80] in source_text:
             kept.append(citation)
-    markers = [
-        int(value)
-        for value in re.findall(r"\[(\d{1,2})\]", state.get("answer", ""))
-    ]
-    grounded = bool(kept) and any(1 <= value <= len(kept) for value in markers)
+    markers = [int(value) for value in re.findall(r"\[(\d{1,2})\]", state.get("answer", ""))]
+    # Removing a citation would renumber later markers. Preserve the original
+    # list and fail verification instead of silently changing its meaning.
+    grounded = (
+        len(kept) == len(state.get("citations", []))
+        and bool(markers)
+        and all(1 <= value <= len(kept) for value in markers)
+    )
     trace = [
         *state.get("trace", []),
         f"verify: {len(kept)} 条引用通过原文校验，grounded={grounded}",
     ]
     return {
         **state,
-        "citations": kept,
+        "citations": state.get("citations", []),
         "grounded": grounded,
         "trace": trace,
     }

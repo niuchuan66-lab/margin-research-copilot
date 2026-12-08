@@ -47,9 +47,7 @@ class JobStore:
         self._db_path = db_path or (settings.data_dir / "margin.db")
         try:
             self._db_path.parent.mkdir(parents=True, exist_ok=True)
-            self._conn = sqlite3.connect(
-                self._db_path, check_same_thread=False, timeout=5
-            )
+            self._conn = sqlite3.connect(self._db_path, check_same_thread=False, timeout=5)
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA busy_timeout=5000")
             self._conn.execute(
@@ -73,11 +71,11 @@ class JobStore:
                 logger.warning("Skipping corrupt job row: %s", exc)
                 continue
             if job.status in {"queued", "running"}:
-                job.status = "failed"
-                job.stage = "failed"
-                job.error = "服务重启，解析任务中断"
-                job.message = "服务重启，解析任务中断"
-                job.finished_at = _now()
+                job.status = "queued"
+                job.stage = "queued"
+                job.error = None
+                job.message = "服务重启，等待恢复解析"
+                job.finished_at = None
                 self._persist(job)
             self._jobs[job.id] = job
 
@@ -110,6 +108,14 @@ class JobStore:
     def get(self, job_id: str) -> ParseJob | None:
         with self._lock:
             return self._jobs.get(job_id)
+
+    def pending(self) -> list[ParseJob]:
+        with self._lock:
+            return [job for job in self._jobs.values() if job.status in {"queued", "running"}]
+
+    @property
+    def persistent(self) -> bool:
+        return self._conn is not None
 
     def latest_for_paper(self, paper_id: str) -> ParseJob | None:
         with self._lock:

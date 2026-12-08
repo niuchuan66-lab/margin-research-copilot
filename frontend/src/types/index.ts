@@ -8,6 +8,7 @@ export interface PaperSummary {
   pages: number
   parse_engine: string | null
   created_at: string
+  warnings?: string[]
 }
 
 export interface Block {

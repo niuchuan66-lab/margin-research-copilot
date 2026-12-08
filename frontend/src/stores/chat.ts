@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { streamAgent, streamAnswer } from '@/api/sse'
@@ -40,6 +40,9 @@ export const useChatStore = defineStore('chat', () => {
   const streaming = ref(false)
   const error = ref<string | null>(null)
   const agentMode = ref(false)
+  let controller: AbortController | null = null
+
+  function stop(): void { controller?.abort() }
 
   function togglePaper(paperId: string): void {
     const index = selectedPaperIds.value.indexOf(paperId)
@@ -51,6 +54,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function clear(): void {
+    stop()
     messages.value = []
     error.value = null
   }
@@ -64,7 +68,7 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function pushAssistant(agent: boolean): ChatMessage {
-    const assistant: ChatMessage = {
+    const assistant = reactive<ChatMessage>({
       id: uid(),
       role: 'assistant',
       content: '',
@@ -73,7 +77,7 @@ export const useChatStore = defineStore('chat', () => {
       artifacts: [],
       pending: true,
       agent,
-    }
+    })
     messages.value.push(assistant)
     return assistant
   }
@@ -94,6 +98,8 @@ export const useChatStore = defineStore('chat', () => {
     })
     const assistant = pushAssistant(agentMode.value)
     streaming.value = true
+    const activeController = new AbortController()
+    controller = activeController
     try {
       if (agentMode.value) {
         await streamAgent(text, selectedPaperIds.value, {
@@ -124,9 +130,13 @@ export const useChatStore = defineStore('chat', () => {
             assistant.content = `请求失败：${message}`
             error.value = message
           },
-        })
+        }, activeController.signal)
       } else {
         await streamAnswer(text, selectedPaperIds.value, {
+          onError: ({ message }) => {
+            error.value = message
+            if (!assistant.content) assistant.content = message
+          },
           onCitations: (citations) => {
             assistant.citations = citations
           },
@@ -138,12 +148,18 @@ export const useChatStore = defineStore('chat', () => {
             assistant.model = model
             assistant.pending = false
           },
-        })
+        }, activeController.signal)
       }
     } catch (cause) {
-      assistant.content = `请求失败：${messageOf(cause)}`
-      error.value = messageOf(cause)
+      if (activeController.signal.aborted) {
+        assistant.trace.push('已停止生成')
+        if (!assistant.content) assistant.content = '已停止生成。'
+      } else {
+        if (!assistant.content) assistant.content = `请求失败：${messageOf(cause)}`
+        error.value = messageOf(cause)
+      }
     } finally {
+      if (controller === activeController) controller = null
       assistant.pending = false
       streaming.value = false
     }
@@ -160,5 +176,6 @@ export const useChatStore = defineStore('chat', () => {
     setSelectedPapers,
     setAgentMode,
     ask,
+    stop,
   }
 })

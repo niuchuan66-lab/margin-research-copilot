@@ -3,9 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
+
+import pytest
 
 from app.agent.tools.base import ToolContext
 from app.agent.tools.python_exec import PythonExecTool, validate_code
+from app.core.config import settings
+
+
+@pytest.fixture(autouse=True)
+def local_calculations(monkeypatch):
+    monkeypatch.setattr(
+        "app.agent.tools.python_exec.settings",
+        replace(settings, app_env="test", python_local_enabled=True, sandbox_url=""),
+    )
 
 
 def test_acceptance_example_is_allowed() -> None:
@@ -95,3 +107,37 @@ def test_stdin_is_available() -> None:
     )
     assert result.ok
     assert "HELLO" in result.data["stdout"]
+
+
+def test_io_file_access_and_aliases_are_rejected() -> None:
+    assert validate_code("import io; io.open('outside.txt')") is not None
+    assert validate_code("from io import open as read; read('outside.txt')") is not None
+    assert validate_code("import io; f = io.open") is not None
+    assert validate_code("import statistics; print(statistics.sys)") is not None
+    assert validate_code("print('{0.__class__}'.format(1))") is not None
+
+
+def test_production_never_runs_code_on_api_host(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "app.agent.tools.python_exec.settings",
+        replace(settings, app_env="production", python_local_enabled=True, sandbox_url=""),
+    )
+    result = asyncio.run(_run("print(1)"))
+    assert not result.ok
+    assert "未启用" in result.summary
+
+
+def test_infinite_output_is_stopped_without_waiting_for_timeout() -> None:
+    result = asyncio.run(_run("while True: print('x' * 4096)"))
+    assert result.ok
+    assert "截断" in result.data["stdout"]
+    assert len(result.data["stdout"].encode()) < 9000
+
+
+def test_large_single_write_is_drained_after_output_limit() -> None:
+    async def run():
+        return await asyncio.wait_for(_run("print('x' * 10000000)"), 3)
+
+    result = asyncio.run(run())
+    assert result.ok
+    assert len(result.data["stdout"].encode()) < 9000
