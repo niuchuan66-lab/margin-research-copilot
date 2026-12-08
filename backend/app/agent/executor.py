@@ -149,7 +149,8 @@ async def _compose_answer(
             max_tokens=900,
         )
         if summary:
-            return summary.strip(), last_call().model, bool(citations)
+            # Tool citations locate sources; they do not verify a newly composed claim.
+            return summary.strip(), last_call().model, False
     if not last_result.ok:
         return (
             f"任务未完成：{last_result.summary}",
@@ -159,7 +160,7 @@ async def _compose_answer(
     return (
         "已完成以下步骤：\n" + "\n".join(f"- {item}" for item in history),
         "extractive-fallback",
-        bool(citations),
+        False,
     )
 
 

@@ -150,3 +150,19 @@ async def test_failed_tool_can_replan_without_repeating_successful_side_effects(
         {"paper_ids": ["$paper_id"], "nested": {"id": "$hits.0.id"}},
         {"paper_id": "p", "hits": [{"id": "x"}]},
     ) == {"paper_ids": ["p"], "nested": {"id": "x"}}
+
+
+@pytest.mark.asyncio
+async def test_summary_citations_do_not_automatically_verify_new_claims(monkeypatch):
+    async def summary(*args, **kwargs):
+        return "A newly composed claim"
+
+    from dataclasses import replace
+
+    monkeypatch.setattr(executor, "settings", replace(executor.settings, llm_chain=("test",)))
+    monkeypatch.setattr(executor, "chat", summary)
+    answer, _, grounded = await executor._compose_answer(
+        "question", ["a tool result"], ToolResult(ok=True, summary="done"), [{"quote": "source"}]
+    )
+    assert answer == "A newly composed claim"
+    assert grounded is False
