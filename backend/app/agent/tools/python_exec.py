@@ -33,7 +33,10 @@ class PythonExecTool(Tool):
             try:
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(TIMEOUT_SECONDS + 20, connect=10),
-                    trust_env=settings.sandbox_url.startswith("https://"),
+                    trust_env=(
+                        settings.app_env != "production"
+                        and settings.sandbox_url.startswith("https://")
+                    ),
                 ) as client:
                     response = await client.post(
                         f"{settings.sandbox_url}/execute",
@@ -56,6 +59,8 @@ class PythonExecTool(Tool):
                             "worker-auth"
                             if isinstance(failure, dict)
                             and failure.get("summary") == "计算服务鉴权失败"
+                            else "gateway:" + str(failure.get("Code", "unknown"))[:60]
+                            if isinstance(failure, dict)
                             else "gateway"
                         )
                     except ValueError:

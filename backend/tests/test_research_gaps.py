@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from pydantic import BaseModel
 
@@ -53,6 +55,53 @@ def test_novelty_requires_later_publication_and_literal_abstract_evidence():
     hit.year = 2022
     data["matches"][0]["quote"] = "Invented solution that is not in this abstract."
     assert assess(item, [hit], data).validation_status == "unconfirmed"
+
+
+@pytest.mark.asyncio
+async def test_novelty_uses_arxiv_when_openalex_is_unavailable(monkeypatch, tmp_path):
+    from app.services import novelty
+    from app.services.research_state import ResearchState
+
+    database = ResearchState(tmp_path / "research.db")
+    item = FutureWorkItem(
+        idea="Local attention",
+        paper_id="p",
+        year=2017,
+        page=6,
+        evidence="We plan to investigate local self-attention for long sequences.",
+    )
+    quote = "We introduce local attention for processing long sequences."
+    hit = DiscoveryHit(
+        source="arxiv",
+        title="Later research",
+        year=2020,
+        abstract=quote,
+        url="https://arxiv.org/abs/2004.05150",
+    )
+
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("Shared network budget exhausted")
+
+    async def fallback(*args, **kwargs):
+        return [hit]
+
+    async def model(messages, **kwargs):
+        if '"queries"' in messages[0]["content"]:
+            return json.dumps({"queries": [{"index": 0, "query": "local attention"}]})
+        return json.dumps({"status": "addressed", "matches": [{"index": 0, "quote": quote}]})
+
+    monkeypatch.setattr(novelty, "future_work_items", lambda *args: [item])
+    monkeypatch.setattr(novelty, "state", lambda: database)
+    monkeypatch.setattr(novelty, "search_openalex", unavailable)
+    monkeypatch.setattr(novelty, "search_arxiv", fallback)
+    monkeypatch.setattr(novelty, "chat", model)
+    try:
+        result = (await novelty.validate_directions(None))[0]
+        assert result.validation_status == "addressed"
+        assert result.later_evidence[0]["url"] == hit.url
+        assert result.later_evidence[0]["quote"] == quote
+    finally:
+        database.close()
 
 
 def test_author_year_bibliography_ignores_toc_and_keeps_page_anchors():

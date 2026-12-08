@@ -27,11 +27,18 @@ async def search(query: str, source: str = "arxiv", limit: int = 10) -> list[Dis
 
 
 async def search_arxiv(
-    query: str, limit: int = 10, *, newest: bool = False, title_only: bool = False
+    query: str,
+    limit: int = 10,
+    *,
+    newest: bool = False,
+    title_only: bool = False,
+    match_all: bool = False,
 ) -> list[DiscoveryHit]:
     phrase = query.replace('"', " ").strip().rstrip(".")
+    terms = re.findall(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*", query)[:8]
+    topic = " AND ".join(f"all:{term}" for term in terms) if match_all and terms else f"all:{query}"
     params = {
-        "search_query": f'ti:"{phrase}"' if title_only else f"all:{query}",
+        "search_query": f'ti:"{phrase}"' if title_only else topic,
         "start": 0,
         "max_results": limit,
         "sortBy": "submittedDate" if newest else "relevance",
