@@ -106,7 +106,7 @@ _LLM_PRIMARY = _LLM_CHAIN[0] if _LLM_CHAIN else None
 @dataclass(frozen=True)
 class Settings:
     app_name: str = os.getenv("APP_NAME", "Margin")
-    app_version: str = "0.4.4"
+    app_version: str = "0.4.5"
     app_env: str = os.getenv("APP_ENV", "development")
     api_prefix: str = os.getenv("API_PREFIX", "/api/v1")
     data_dir: Path = _env_path("DATA_DIR", "./data")
@@ -139,6 +139,9 @@ class Settings:
     llm_enable_thinking: bool = _env_bool("LLM_ENABLE_THINKING", False)
     sandbox_url: str = os.getenv("SANDBOX_URL", "").rstrip("/")
     sandbox_token: str = os.getenv("SANDBOX_TOKEN", "")
+    sandbox_gateway_token: str = os.getenv(
+        "SANDBOX_GATEWAY_TOKEN", os.getenv("MODELSCOPE_API_KEY", "")
+    )
     # Host execution is an explicit development opt-in; public deployments use
     # the separate, resource-limited sandbox service.
     python_local_enabled: bool = _env_bool("PYTHON_LOCAL_ENABLED", False)

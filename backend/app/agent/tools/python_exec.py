@@ -20,6 +20,24 @@ TIMEOUT_SECONDS = 8.0
 logger = logging.getLogger(__name__)
 
 
+def _sandbox_headers() -> dict[str, str]:
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "MarginSandbox/1.0",
+        "X-Margin-Sandbox-Token": settings.sandbox_token,
+    }
+    target = urlsplit(settings.sandbox_url)
+    if (
+        target.scheme == "https"
+        and target.hostname
+        and target.hostname.endswith(".api-inference.modelscope.net")
+        and target.port in {None, 443}
+        and settings.sandbox_gateway_token
+    ):
+        headers["Authorization"] = "Bearer " + settings.sandbox_gateway_token
+    return headers
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -30,11 +48,7 @@ def _stdlib_request(code: str, stdin: str) -> dict:
     request = Request(
         settings.sandbox_url + "/execute",
         data=json.dumps({"code": code, "stdin": stdin}).encode(),
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "Mozilla/5.0 MarginSandbox/1.0",
-            "X-Margin-Sandbox-Token": settings.sandbox_token,
-        },
+        headers=_sandbox_headers(),
     )
     try:
         with build_opener(ProxyHandler({}), _NoRedirect()).open(request, timeout=28) as response:
@@ -46,8 +60,9 @@ def _stdlib_request(code: str, stdin: str) -> dict:
         try:
             failure = json.loads(exc.read(4096))
             message = str(failure.get("Message", ""))[:300]
-            if settings.sandbox_token:
-                message = message.replace(settings.sandbox_token, "[redacted]")
+            for secret in (settings.sandbox_token, settings.sandbox_gateway_token):
+                if secret:
+                    message = message.replace(secret, "[redacted]")
         except (ValueError, AttributeError):
             message = "non-JSON gateway error"
         logger.warning("Sandbox alternative failed (status=%s, message=%s)", exc.code, message)
@@ -80,10 +95,7 @@ class PythonExecTool(Tool):
                     response = await client.post(
                         f"{settings.sandbox_url}/execute",
                         json={"code": args.code, "stdin": args.stdin},
-                        headers={
-                            "X-Margin-Sandbox-Token": settings.sandbox_token,
-                            "User-Agent": "Mozilla/5.0 MarginSandbox/1.0",
-                        },
+                        headers=_sandbox_headers(),
                     )
                     response.raise_for_status()
                     result = response.json()

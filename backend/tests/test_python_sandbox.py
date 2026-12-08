@@ -187,3 +187,30 @@ def test_gateway_transport_fallback_keeps_worker_authentication(monkeypatch) -> 
     payload["summary"] = "计算服务鉴权失败"
     assert not asyncio.run(_run("print(6)")).ok
     assert calls == ["print(6)"]
+
+
+@pytest.mark.parametrize(
+    "url,allowed",
+    [
+        ("https://studio-owner-worker.api-inference.modelscope.net", True),
+        ("https://worker.ms.show", False),
+        ("https://api-inference.modelscope.net.attacker.example", False),
+        ("http://studio-owner-worker.api-inference.modelscope.net", False),
+    ],
+)
+def test_platform_credential_only_goes_to_official_https_api_gateway(monkeypatch, url, allowed):
+    from app.agent.tools import python_exec
+
+    monkeypatch.setattr(
+        python_exec,
+        "settings",
+        replace(
+            settings,
+            sandbox_url=url,
+            sandbox_gateway_token="gateway-secret",
+            sandbox_token="worker-secret",
+        ),
+    )
+    headers = python_exec._sandbox_headers()
+    assert ("Authorization" in headers) == allowed
+    assert headers["X-Margin-Sandbox-Token"] == "worker-secret"
