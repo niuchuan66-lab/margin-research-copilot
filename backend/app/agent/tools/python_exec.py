@@ -34,6 +34,7 @@ class PythonExecTool(Tool):
                     response = await client.post(
                         f"{settings.sandbox_url}/execute",
                         json={"code": args.code, "stdin": args.stdin},
+                        headers={"X-Margin-Sandbox-Token": settings.sandbox_token},
                     )
                     response.raise_for_status()
                     result = response.json()

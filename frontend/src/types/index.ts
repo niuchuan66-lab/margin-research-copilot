@@ -19,6 +19,21 @@ export interface Block {
   bbox_space: 'bottom-left' | 'top-left'
   kind: string
   section_path: string[]
+  latex?: string | null
+  cells?: string[][] | null
+  extraction_method?: string | null
+}
+
+export interface TranslationJob {
+  id: string
+  paper_id: string
+  language: string
+  status: 'queued' | 'running' | 'completed' | 'partial' | 'failed' | 'cancelled'
+  total: number
+  completed: number
+  failed?: number
+  error?: string | null
+  blocks?: TranslatedBlock[]
 }
 
 export interface Reference {

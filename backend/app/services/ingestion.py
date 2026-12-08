@@ -199,6 +199,10 @@ async def _parse_paper(job_id: str, paper_id: str, path: Path, paper: Paper) -> 
 
     try:
         parsed = await asyncio.to_thread(parse_pdf, path, progress)
+        from app.services.document_enrichment import enrich_document
+
+        parsed = await enrich_document(path, parsed, progress)
+        parsed.metadata["parser_version"] = "0.3"
         meta_title = " ".join(str(parsed.metadata.get("title") or "").split())
         title = (
             meta_title if _looks_like_title(meta_title) else _derive_title(parsed.blocks)

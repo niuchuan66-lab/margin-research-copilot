@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.logging import configure_logging
-from app.services import ingestion, llm
+from app.services import ingestion, llm, translation_jobs
 from app.services.indexing import index_paper
 from app.services.jobs import jobs
 from app.store import paper_store
@@ -41,10 +41,12 @@ async def lifespan(_app: FastAPI):
             except Exception as exc:
                 logger.warning("Reindex failed for %s: %s", paper.id, exc)
     ingestion.resume_pending()
+    translation_jobs.resume()
     try:
         yield
     finally:
         await ingestion.shutdown_parses()
+        await translation_jobs.shutdown()
         await llm.close_client()
         paper_store.close()
         jobs.close()

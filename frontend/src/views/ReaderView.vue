@@ -16,6 +16,7 @@ import type {
   Paper,
   ReferenceItem,
   TranslatedBlock,
+  TranslationJob,
   VersionChange,
   VersionDiffResponse,
 } from '@/types'
@@ -50,6 +51,19 @@ const parseWarnings = computed(() => {
 })
 const translations = ref<TranslatedBlock[]>([])
 const translating = ref(false)
+const targetLanguage = ref('zh-CN')
+const wholeTranslation = ref<TranslationJob | null>(null)
+const structureBusy = ref(false)
+const citationReturn = ref<{ page: number; bbox: number[] | null; space: 'bottom-left' | 'top-left' } | null>(null)
+let translationTimer: ReturnType<typeof setTimeout> | undefined
+let translationRun = 0
+const wholeTranslationActive = computed(() => ['queued', 'running'].includes(wholeTranslation.value?.status ?? ''))
+const wholeTranslationLabel = computed(() => {
+  const job = wholeTranslation.value
+  if (!job) return ''
+  const labels: Record<string, string> = { queued: '排队中', running: '翻译中', completed: '全文翻译完成', partial: '部分失败，可继续重试', cancelled: '已停止，可继续', failed: '翻译失败' }
+  return `${labels[job.status]} · ${job.completed}/${job.total} 块`
+})
 const highlightRefId = ref('')
 const versions = ref<DedupCandidate[]>([])
 const diffOpen = ref(false)
@@ -107,6 +121,10 @@ const pageBlocks = ref<Block[]>([])
 let pageRequest = 0
 
 async function load(): Promise<void> {
+  translationRun += 1
+  clearTimeout(translationTimer)
+  wholeTranslation.value = null
+  citationReturn.value = null
   if (!paperId.value) {
     paper.value = null
     return
@@ -165,6 +183,8 @@ async function loadPageBlocks(): Promise<void> {
     const blocks = await api.pageBlocks(paperId.value, page.value)
     if (request === pageRequest) {
       pageBlocks.value = blocks
+      const cached = await api.translatedPage(paperId.value, page.value, targetLanguage.value)
+      if (request === pageRequest) mergeTranslations(cached)
     }
   } catch (error) {
     if (request === pageRequest) {
@@ -179,6 +199,8 @@ onMounted(() => {
   void load()
 })
 onBeforeUnmount(() => {
+  translationRun += 1
+  clearTimeout(translationTimer)
   window.removeEventListener('keydown', onKeydown)
 })
 watch(() => route.params.id, load)
@@ -242,7 +264,7 @@ async function ask(): Promise<void> {
 async function translateTextForHover(
   text: string,
 ): Promise<{ translation: string | null; status: string }> {
-  const result = await api.translateText(text)
+  const result = await api.translateText(text, targetLanguage.value)
   return { translation: result.translation, status: result.status }
 }
 
@@ -250,7 +272,7 @@ async function translatePage(): Promise<void> {
   if (!paperId.value || translating.value) {
     return
   }
-  const blocks = pageBlocks.value.slice(0, 20)
+  const blocks = pageBlocks.value
   if (!blocks.length) {
     return
   }
@@ -260,6 +282,7 @@ async function translatePage(): Promise<void> {
     const results = await api.translate(
       paperId.value,
       blocks.map((block) => block.id),
+      targetLanguage.value,
     )
     const translatedIds = new Set(results.map((item) => item.block_id))
     translations.value = [
@@ -273,15 +296,81 @@ async function translatePage(): Promise<void> {
   }
 }
 
+function mergeTranslations(values: TranslatedBlock[]): void {
+  const ids = new Set(values.map((b) => b.block_id))
+  translations.value = [...translations.value.filter((b) => !ids.has(b.block_id)), ...values]
+}
+
+async function pollTranslation(): Promise<void> {
+  const job = wholeTranslation.value
+  if (!job) return
+  const run = translationRun
+  try {
+    const result = await api.translationJob(job.id, page.value)
+    if (run !== translationRun) return
+    wholeTranslation.value = result
+    mergeTranslations(result.blocks ?? [])
+    if (result.error) failure.value = result.error
+    if (['queued', 'running'].includes(result.status)) {
+      translationTimer = setTimeout(() => { void pollTranslation() }, 2000)
+    }
+  } catch (error) {
+    if (run === translationRun) {
+      failure.value = errorMessage(error)
+      translationTimer = setTimeout(() => { void pollTranslation() }, 5000)
+    }
+  }
+}
+
+async function translateWhole(): Promise<void> {
+  if (!paperId.value || wholeTranslationActive.value) return
+  failure.value = ''
+  try {
+    wholeTranslation.value = await api.translateWhole(paperId.value, targetLanguage.value)
+    clearTimeout(translationTimer)
+    await pollTranslation()
+  } catch (error) { failure.value = errorMessage(error) }
+}
+
+async function stopTranslation(): Promise<void> {
+  if (!wholeTranslation.value) return
+  clearTimeout(translationTimer)
+  try { wholeTranslation.value = await api.cancelTranslation(wholeTranslation.value.id) }
+  catch (error) { failure.value = errorMessage(error) }
+}
+
+function changeLanguage(): void {
+  translations.value = []
+  wholeTranslation.value = null
+  translationRun += 1
+  clearTimeout(translationTimer)
+  void loadPageBlocks()
+}
+
+async function recognizePage(): Promise<void> {
+  if (structureBusy.value) return
+  structureBusy.value = true
+  failure.value = ''
+  try {
+    const result = await api.enrichPage(paperId.value, page.value)
+    pageBlocks.value = result.blocks
+    if (paper.value) paper.value.metadata = result.metadata
+    references.value = await api.readerReferences(paperId.value)
+  } catch (error) { failure.value = errorMessage(error) }
+  finally { structureBusy.value = false }
+}
+
 function syncPage(target: number): void {
   goTo(target)
 }
 
-function jumpReference(index: number): void {
+function jumpReference(index: number, sourcePage?: number, blockId?: string): void {
   const item = references.value.find((ref) => ref.index === index)
   if (!item) {
     return
   }
+  const source = pageBlocks.value.find((block) => block.id === blockId)
+  citationReturn.value = { page: sourcePage ?? page.value, bbox: source?.bbox ?? null, space: source?.bbox_space ?? 'bottom-left' }
   highlightRefId.value = item.block_id
   window.setTimeout(() => {
     if (highlightRefId.value === item.block_id) {
@@ -294,6 +383,14 @@ function jumpReference(index: number): void {
     list.scrollTop += element.getBoundingClientRect().top - list.getBoundingClientRect().top - 8
   }
   selectReference(item)
+}
+
+function returnToCitation(): void {
+  if (!citationReturn.value) return
+  page.value = citationReturn.value.page
+  highlight.value = { bbox: citationReturn.value.bbox ?? [], space: citationReturn.value.space }
+  if (!citationReturn.value.bbox) highlight.value = null
+  citationReturn.value = null
 }
 
 function openDiffPanel(): void {
@@ -367,6 +464,27 @@ function trimmedChangeText(change: VersionChange): string {
     </header>
 
     <p v-if="failure" class="error-line">{{ failure }}</p>
+    <div class="panel reading-actions">
+      <div class="row">
+        <select v-model="targetLanguage" class="select" aria-label="译文语言" :disabled="wholeTranslationActive" @change="changeLanguage">
+          <option value="zh-CN">译为中文</option><option value="en">译为学术英文</option>
+        </select>
+        <button class="btn btn-small" :disabled="wholeTranslationActive || !paper" @click="translateWhole">
+          {{ wholeTranslation && wholeTranslation.status !== 'completed' ? '继续全文翻译' : '翻译全文' }}
+        </button>
+        <button v-if="wholeTranslationActive" class="btn btn-ghost btn-small" @click="stopTranslation">停止</button>
+        <span v-if="wholeTranslation" class="faint" role="status">{{ wholeTranslationLabel }}</span>
+        <template v-if="wholeTranslation?.status === 'completed'">
+          <a class="btn btn-ghost btn-small" :href="api.translationExportUrl(wholeTranslation.id, 'markdown')">导出 Markdown</a>
+          <a class="btn btn-ghost btn-small" :href="api.translationExportUrl(wholeTranslation.id, 'html')">导出双语 HTML</a>
+        </template>
+        <button class="btn btn-ghost btn-small" :disabled="structureBusy" @click="recognizePage">
+          {{ structureBusy ? '识别中…' : '识别本页公式 / 表格' }}
+        </button>
+        <button v-if="citationReturn" class="btn btn-ghost btn-small" @click="returnToCitation">返回引用处</button>
+      </div>
+      <p class="faint">译文自动保存，可停止后继续；公式、代码和参考文献保留原文。图像识别结果请对照原页核对。</p>
+    </div>
     <p v-for="warning in parseWarnings" :key="warning" class="error-line">{{ warning }}</p>
     <div v-if="loading" class="empty">正在打开论文…</div>
 
@@ -501,6 +619,7 @@ function trimmedChangeText(change: VersionChange): string {
             />
           </div>
           <BilingualPane
+            :paper-id="paperId"
             :page="page"
             :blocks="pageBlocks"
             :translations="translations"
@@ -1046,4 +1165,8 @@ function trimmedChangeText(change: VersionChange): string {
     max-height: 220px;
   }
 }
+</style>
+
+<style scoped>
+.reading-actions{padding:12px;margin-bottom:16px}.reading-actions .row{flex-wrap:wrap;gap:8px}.reading-actions p{font-size:12px;margin:8px 0 0}
 </style>

@@ -19,6 +19,7 @@ import type {
   ReferenceItem,
   TextTranslationResponse,
   TranslatedBlock,
+  TranslationJob,
   UploadResponse,
   VersionDiffResponse,
 } from '@/types'
@@ -87,6 +88,21 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ text, target_lang: targetLang }),
     }),
+
+  translateWhole: (paperId: string, targetLang: string) =>
+    apiFetch<TranslationJob>(`/reader/${paperId}/translation-jobs`, {
+      method: 'POST', body: JSON.stringify({ target_lang: targetLang }),
+    }),
+  translationJob: (jobId: string, page: number) =>
+    apiFetch<TranslationJob>(`/reader/translation-jobs/${jobId}?page=${page}`),
+  cancelTranslation: (jobId: string) =>
+    apiFetch<TranslationJob>(`/reader/translation-jobs/${jobId}/cancel`, { method: 'POST' }),
+  translatedPage: (paperId: string, page: number, language: string) =>
+    apiFetch<TranslatedBlock[]>(`/reader/${paperId}/translations?page=${page}&target_lang=${encodeURIComponent(language)}`),
+  translationExportUrl: (jobId: string, format: 'markdown' | 'html') =>
+    `${API_BASE}/reader/translation-jobs/${jobId}/export?format=${format}`,
+  enrichPage: (paperId: string, page: number) =>
+    apiFetch<{ page: number; blocks: Block[]; metadata: Record<string, unknown> }>(`/reader/${paperId}/structure?page=${page}`, { method: 'POST' }),
 
   discovery: (query: string, source: 'arxiv' | 'openalex' = 'arxiv', limit = 10) =>
     apiFetch<DiscoveryHit[]>('/discovery/search', {

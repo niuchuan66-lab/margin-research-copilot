@@ -41,6 +41,9 @@ class Block(BaseModel):
     bbox_space: Literal["bottom-left", "top-left"] = "bottom-left"
     kind: BlockKind = BlockKind.paragraph
     section_path: list[str] = Field(default_factory=list)
+    latex: str | None = None
+    cells: list[list[str]] | None = None
+    extraction_method: str | None = None
 
 
 class Reference(BaseModel):
@@ -52,6 +55,10 @@ class Reference(BaseModel):
     doi: str | None = None
     arxiv_id: str | None = None
     raw: str | None = None
+    index: int | None = None
+    page: int | None = None
+    block_id: str | None = None
+    bbox: list[float] | None = None
 
 
 class ParsedPaper(BaseModel):

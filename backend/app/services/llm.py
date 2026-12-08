@@ -98,7 +98,7 @@ def _unavailable(reason: str) -> None:
 
 def _payload(
     model: str,
-    messages: list[dict[str, str]],
+    messages: list[dict[str, Any]],
     temperature: float,
     max_tokens: int,
     *,
@@ -123,7 +123,7 @@ def _budget(deadline: float, remaining_providers: int) -> float:
 
 
 async def chat(
-    messages: list[dict[str, str]], *, temperature: float = 0.1, max_tokens: int = 2000
+    messages: list[dict[str, Any]], *, temperature: float = 0.1, max_tokens: int = 2000
 ) -> str | None:
     _last_call.set(CallInfo(reason="not_configured"))
     providers = [p for p in settings.llm_chain if _available(p)]
@@ -166,7 +166,7 @@ async def chat(
 
 
 async def stream_chat(
-    messages: list[dict[str, str]], *, temperature: float = 0.1, max_tokens: int = 2000
+    messages: list[dict[str, Any]], *, temperature: float = 0.1, max_tokens: int = 2000
 ) -> AsyncIterator[str]:
     _last_call.set(CallInfo(reason="not_configured"))
     providers = [p for p in settings.llm_chain if _available(p)]

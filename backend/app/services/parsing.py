@@ -22,6 +22,7 @@ import httpx
 
 from app.core.config import settings
 from app.models.schemas import Block, BlockKind, ParsedPaper, Reference
+from app.services.document_structure import recover_references
 
 logger = logging.getLogger(__name__)
 
@@ -988,6 +989,7 @@ def parse_pdf(
         except Exception as docling_exc:
             raise ParseError(f"pypdfium2: {exc}; docling: {docling_exc}") from exc
         parsed.references = extract_references(path)
+        recover_references(parsed)
         return parsed
 
     try:
@@ -997,6 +999,7 @@ def parse_pdf(
                 parsed = _parse_with_docling(path)
                 if parsed.blocks:
                     parsed.references = extract_references(path)
+                    recover_references(parsed)
                     return parsed
             except Exception as exc:
                 logger.info("Docling unavailable/failed: %s", exc)
@@ -1006,6 +1009,7 @@ def parse_pdf(
         if not parsed.blocks:
             raise ParseError("没有提取到文本；扫描件需要安装 RapidOCR/PaddleOCR")
         parsed.references = extract_references(path, max_tail_pages=60 if total > 100 else 0)
+        recover_references(parsed)
         return parsed
     finally:
         close = getattr(pdf, "close", None)

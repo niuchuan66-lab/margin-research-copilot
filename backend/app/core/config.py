@@ -106,7 +106,7 @@ _LLM_PRIMARY = _LLM_CHAIN[0] if _LLM_CHAIN else None
 @dataclass(frozen=True)
 class Settings:
     app_name: str = os.getenv("APP_NAME", "Margin")
-    app_version: str = "0.2.1"
+    app_version: str = "0.3.0"
     app_env: str = os.getenv("APP_ENV", "development")
     api_prefix: str = os.getenv("API_PREFIX", "/api/v1")
     data_dir: Path = _env_path("DATA_DIR", "./data")
@@ -117,6 +117,8 @@ class Settings:
     parse_queue_limit: int = int(os.getenv("PARSE_QUEUE_LIMIT", "24"))
     docling_max_pages: int = int(os.getenv("DOCLING_MAX_PAGES", "60"))
     ocr_max_pages: int = int(os.getenv("OCR_MAX_PAGES", "80"))
+    pdf_vision_enabled: bool = _env_bool("PDF_VISION_ENABLED", True)
+    pdf_vision_max_pages: int = int(os.getenv("PDF_VISION_MAX_PAGES", "6"))
 
     database_url: str = os.getenv(
         "DATABASE_URL", "postgresql+asyncpg://margin:margin@localhost:5432/margin"
@@ -136,6 +138,7 @@ class Settings:
     llm_concurrency: int = int(os.getenv("LLM_CONCURRENCY", "6"))
     llm_enable_thinking: bool = _env_bool("LLM_ENABLE_THINKING", False)
     sandbox_url: str = os.getenv("SANDBOX_URL", "").rstrip("/")
+    sandbox_token: str = os.getenv("SANDBOX_TOKEN", "")
     # Host execution is an explicit development opt-in; public deployments use
     # the separate, resource-limited sandbox service.
     python_local_enabled: bool = _env_bool("PYTHON_LOCAL_ENABLED", False)

@@ -1,13 +1,17 @@
 """Private sandbox HTTP worker; only deployed on an internal Docker network."""
 
 import asyncio
+import hmac
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from sandbox_runtime import run_code
 
 slots = threading.BoundedSemaphore(2)
+token = os.getenv("SANDBOX_TOKEN", "")
+require_token = os.getenv("SANDBOX_REQUIRE_TOKEN", "0") == "1"
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -17,6 +21,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.path != "/execute":
             return self.reply(404, {})
+        supplied = self.headers.get("X-Margin-Sandbox-Token", "")
+        if (require_token and not token) or (token and not hmac.compare_digest(supplied, token)):
+            return self.reply(403, {"ok": False, "summary": "计算服务鉴权失败"})
         if not slots.acquire(blocking=False):
             return self.reply(429, {"ok": False, "summary": "计算服务繁忙"})
         try:
@@ -48,4 +55,5 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-ThreadingHTTPServer(("0.0.0.0", 8081), Handler).serve_forever()
+if __name__ == "__main__":
+    ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", "8081"))), Handler).serve_forever()

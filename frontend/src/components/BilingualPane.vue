@@ -2,6 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import type { Block, TranslatedBlock } from '@/types'
+import StructuredBlock from './StructuredBlock.vue'
+import { API_BASE } from '@/api/client'
 
 interface TranslateResult {
   translation: string | null
@@ -14,6 +16,9 @@ interface GroupBlock {
   translation: string | null
   status: string
   kind: string
+  latex?: string | null
+  cells?: string[][] | null
+  extractionMethod?: string | null
 }
 
 interface Group {
@@ -37,6 +42,7 @@ interface HoverState {
 }
 
 const props = defineProps<{
+  paperId: string
   page: number
   blocks: Block[]
   translations: TranslatedBlock[]
@@ -47,7 +53,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'translate-page': []
   'sync-page': [page: number]
-  'jump-reference': [index: number]
+  'jump-reference': [index: number, page: number, blockId: string]
 }>()
 
 function hashText(text: string): string {
@@ -76,6 +82,7 @@ const translatedByPage = computed(() => {
 const groups = computed<Group[]>(() => {
   const result: Group[] = []
   const kindById = new Map(props.blocks.map((block) => [block.id, block.kind]))
+  const structureById = new Map(props.blocks.map((block) => [block.id, block]))
   for (const [pageNumber, items] of translatedByPage.value) {
     result.push({
       page: pageNumber,
@@ -85,6 +92,9 @@ const groups = computed<Group[]>(() => {
         translation: item.translation,
         status: item.status,
         kind: kindById.get(item.block_id) ?? '',
+        latex: structureById.get(item.block_id)?.latex,
+        cells: structureById.get(item.block_id)?.cells,
+        extractionMethod: structureById.get(item.block_id)?.extraction_method,
       })),
     })
   }
@@ -99,6 +109,9 @@ const groups = computed<Group[]>(() => {
           translation: null,
           status: '',
           kind: block.kind,
+          latex: block.latex,
+          cells: block.cells,
+          extractionMethod: block.extraction_method,
         })),
       })
     } else {
@@ -111,6 +124,9 @@ const groups = computed<Group[]>(() => {
             translation: null,
             status: '',
             kind: block.kind,
+            latex: block.latex,
+            cells: block.cells,
+            extractionMethod: block.extraction_method,
           })
         }
       }
@@ -397,13 +413,17 @@ async function translateSelection(): Promise<void> {
                   v-if="part.type === 'ref' && part.index !== null"
                   class="cite-ref"
                   type="button"
-                  @click="emit('jump-reference', part.index)"
+                  @click="emit('jump-reference', part.index, group.page, block.id)"
                 >
                   {{ part.value }}
                 </button>
                 <span v-else>{{ part.value }}</span>
               </template>
             </p>
+            <StructuredBlock :latex="block.latex" :cells="block.cells" />
+            <img v-if="block.kind === 'figure_caption' && block.extractionMethod === 'page-image'"
+              :src="`${API_BASE}/reader/${paperId}/blocks/${block.id}/image`"
+              :alt="block.text" loading="lazy" style="max-width:100%;height:auto" />
             <p v-if="block.translation" class="bilingual-target">{{ block.translation }}</p>
             <p v-else-if="block.status === 'error'" class="bilingual-failed">
               <span class="mono">翻译失败</span>
