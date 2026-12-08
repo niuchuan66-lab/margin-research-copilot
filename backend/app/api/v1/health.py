@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import socket
 import sys
 from urllib.parse import urlparse
+from urllib.request import ProxyHandler, build_opener
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -35,6 +37,7 @@ def health(deep: bool = False) -> HealthResponse:
         "qdrant": _port_open(settings.qdrant_url),
         "langgraph": _module_available("langgraph"),
         "networkx": _module_available("networkx"),
+        "python_sandbox": _sandbox_ready(),
     }
     parsing_ready = any(
         capabilities[name] for name in ("docling", "paddleocr", "rapidocr", "pypdfium2")
@@ -56,6 +59,18 @@ def health(deep: bool = False) -> HealthResponse:
         build_sha=os.getenv("BUILD_SHA", "unknown"),
         memory_rss_mb=_rss_mb(),
     )
+
+
+def _sandbox_ready() -> bool:
+    if settings.sandbox_url != "http://127.0.0.1:8081":
+        return False
+    try:
+        with build_opener(ProxyHandler({})).open(
+            settings.sandbox_url + "/health", timeout=0.3
+        ) as response:
+            return json.load(response).get("isolated") is True
+    except (OSError, ValueError):
+        return False
 
 
 @router.get("/health/live")

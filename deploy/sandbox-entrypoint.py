@@ -5,7 +5,7 @@ import tempfile
 from http.server import ThreadingHTTPServer
 
 os.environ["SANDBOX_REQUIRE_TOKEN"] = "1"
-import server  # noqa: E402
+import server
 
 # Some SDK base images start as root. Drop privileges before accepting any
 # request; the worker never mounts the main application's paper directory.

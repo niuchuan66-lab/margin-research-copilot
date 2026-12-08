@@ -19,7 +19,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 libseccomp2 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY deploy/requirements.txt ./requirements.txt
@@ -29,6 +29,10 @@ RUN pip install --no-cache-dir \
     -r requirements.txt
 
 COPY backend/app ./app
+COPY backend/sandbox ./sandbox
+COPY deploy/*.py ./deploy/
+RUN python deploy/prepare_embedded_sandbox.py /opt/margin-sandbox-root \
+    && python deploy/isolated_worker.py /opt/margin-sandbox-root --self-test
 COPY --from=web /web/dist ./frontend_dist
 
 ARG BUILD_SHA=unknown
@@ -38,4 +42,4 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=60s --retries=3 \
 
 EXPOSE 7860
 
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["python", "deploy/start.py"]

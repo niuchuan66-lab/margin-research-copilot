@@ -1,0 +1,19 @@
+name: Verify Linux sandbox isolation
+on:
+  push:
+    paths: ['Dockerfile', 'backend/app/sandbox_runtime.py', 'backend/sandbox/**', 'deploy/**', '.github/workflows/sandbox-isolation.yml']
+  pull_request:
+    paths: ['Dockerfile', 'backend/app/sandbox_runtime.py', 'backend/sandbox/**', 'deploy/**', '.github/workflows/sandbox-isolation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and run mandatory Linux isolation self-tests
+        run: docker build --progress=plain -t margin-isolation-check .

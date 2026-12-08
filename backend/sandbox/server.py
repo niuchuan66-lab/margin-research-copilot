@@ -16,13 +16,21 @@ require_token = os.getenv("SANDBOX_REQUIRE_TOKEN", "0") == "1"
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.reply(200 if self.path == "/health" else 404, {"status": "ok"})
+        self.reply(
+            200 if self.path == "/health" else 404,
+            {
+                "status": "ok",
+                "isolated": os.getenv("SANDBOX_CHROOTED") == "1",
+            },
+        )
 
     def do_POST(self):
         if self.path != "/execute":
             return self.reply(404, {})
         supplied = self.headers.get("X-Margin-Sandbox-Token", "")
-        if (require_token and not token) or (token and not hmac.compare_digest(supplied, token)):
+        if (require_token and not token) or (
+            token and not hmac.compare_digest(supplied.encode(), token.encode())
+        ):
             return self.reply(403, {"ok": False, "summary": "计算服务鉴权失败"})
         if not slots.acquire(blocking=False):
             return self.reply(429, {"ok": False, "summary": "计算服务繁忙"})

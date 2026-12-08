@@ -1,4 +1,4 @@
-"""Restricted calculations. Production runs this in a separate Linux container."""
+"""Restricted calculations executed by a separate worker process or container."""
 
 from __future__ import annotations
 
@@ -343,8 +343,10 @@ try:
     resource.setrlimit(resource.RLIMIT_CPU, (8, 9))
     resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
     resource.setrlimit(resource.RLIMIT_NOFILE, (16, 16))
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 except ImportError:
     pass
+OS_GUARD_PLACEHOLDER
 exports = EXPORTS_PLACEHOLDER
 modules = {name: types.SimpleNamespace(**{key: getattr(sys.modules[name], key)
            for key in keys}) for name, keys in exports.items()}
@@ -378,6 +380,12 @@ async def run_code(code: str, stdin: str = "", *, timeout: float | None = None) 
         (workdir / "stdin.txt").write_text(stdin, encoding="utf-8")
         runner = _CHILD_RUNNER.replace("EXPORTS_PLACEHOLDER", repr(_MODULE_EXPORTS))
         runner = runner.replace("BUILTINS_PLACEHOLDER", repr(_ALLOWED_CALLS))
+        runner = runner.replace(
+            "OS_GUARD_PLACEHOLDER",
+            "from _margin_guard import lock_down; lock_down()"
+            if os.getenv("SANDBOX_OS_ISOLATION") == "1"
+            else "",
+        )
         clean_env = {
             key: value
             for key, value in os.environ.items()
