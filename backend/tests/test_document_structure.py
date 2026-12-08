@@ -75,3 +75,22 @@ def test_page_budget_preserves_equation_table_and_bibliography_coverage():
         ],
     )
     assert select_pages(parsed, 6) == [1, 4, 8, 90, 91, 92]
+
+
+def test_image_reference_must_be_supported_by_text_on_the_same_page():
+    source = "[1] Jimmy Lei Ba, Jamie Ryan Kiros, and Geoffrey Hinton. Layer normalization. 2016."
+    parsed = ParsedPaper(
+        pages=2,
+        blocks=[
+            Block(id="source", page=1, text=source),
+            Block(id="table", page=2, text="Model BLEU Training Cost ByteNet 23.75"),
+        ],
+    )
+    data = {
+        "items": [{"kind": "reference", "text": source, "index": 1, "bbox": [100, 100, 900, 200]}]
+    }
+    assert apply_page(parsed, 1, 600, 800, data) == 1
+    assert len(parsed.references) == 1
+    assert apply_page(parsed, 2, 600, 800, data) == 0
+    assert parsed.references[0].page == 1
+    assert parsed.metadata["structure_rejected_references"] == 1

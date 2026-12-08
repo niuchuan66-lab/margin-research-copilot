@@ -218,6 +218,9 @@ def rebuild_references(paper_id: str) -> dict:
     parsed = ParsedPaper(
         pages=paper.pages, blocks=paper.blocks, references=paper.references, metadata=paper.metadata
     )
+    from app.services.document_enrichment import prune_unsupported_references
+
+    prune_unsupported_references(parsed)
     recover_references(parsed)
     recover_metadata(parsed, paper.filename)
     parsed.metadata["references_version"] = "0.4"
