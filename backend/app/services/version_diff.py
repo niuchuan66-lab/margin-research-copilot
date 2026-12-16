@@ -39,8 +39,7 @@ _BARE_PAGE_RE = re.compile(r"p\.\s*(\d+)")
 _KIND_LABELS = {"added": "新增", "removed": "删除", "modified": "改写"}
 
 _SYSTEM_PROMPT = (
-    "你是学术论文版本审阅助手。"
-    "根据给定的两版论文段落差异清单，用中文写一份简明的版本修订总结。"
+    "你是学术论文版本审阅助手。根据给定的两版论文段落差异清单，用中文写一份简明的版本修订总结。"
 )
 
 
@@ -104,8 +103,10 @@ def align_paragraphs(new: Paper, old: Paper) -> list[VersionChange]:
             changes.append(
                 VersionChange(
                     kind="modified",
+                    new_block_id=new_block.id,
                     new_page=new_block.page,
                     new_bbox=new_block.bbox,
+                    old_block_id=old_block.id,
                     old_page=old_block.page,
                     old_bbox=old_block.bbox,
                     new_text=new_block.text,
@@ -117,6 +118,7 @@ def align_paragraphs(new: Paper, old: Paper) -> list[VersionChange]:
         changes.append(
             VersionChange(
                 kind="added",
+                new_block_id=new_block.id,
                 new_page=new_block.page,
                 new_bbox=new_block.bbox,
                 new_text=new_block.text,
@@ -130,6 +132,7 @@ def align_paragraphs(new: Paper, old: Paper) -> list[VersionChange]:
             changes.append(
                 VersionChange(
                     kind="removed",
+                    old_block_id=old_block.id,
                     old_page=old_block.page,
                     old_bbox=old_block.bbox,
                     old_text=old_block.text,
@@ -149,9 +152,7 @@ def _format_changes(changes: list[VersionChange]) -> str:
             locations.append(f"旧版 p.{change.old_page}")
         text = change.new_text or change.old_text or ""
         snippet = " ".join(text.split())[:SUMMARY_ITEM_CHARS]
-        lines.append(
-            f"{index}. [{_KIND_LABELS[change.kind]}] {'; '.join(locations)} :: {snippet}"
-        )
+        lines.append(f"{index}. [{_KIND_LABELS[change.kind]}] {'; '.join(locations)} :: {snippet}")
     return "\n".join(lines)
 
 
@@ -177,14 +178,8 @@ def _fallback_summary(changes: list[VersionChange]) -> str:
 
 
 def _summary_pages_valid(summary: str, changes: list[VersionChange]) -> bool:
-    valid = {
-        ("新版", change.new_page)
-        for change in changes
-        if change.new_page is not None
-    } | {
-        ("旧版", change.old_page)
-        for change in changes
-        if change.old_page is not None
+    valid = {("新版", change.new_page) for change in changes if change.new_page is not None} | {
+        ("旧版", change.old_page) for change in changes if change.old_page is not None
     }
     for match in _PAGE_LABEL_RE.finditer(summary):
         if (match.group(1), int(match.group(2))) not in valid:

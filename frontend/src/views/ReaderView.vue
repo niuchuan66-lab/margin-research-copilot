@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
+import type { ReadingPosition } from '@/lib/reading'
 import AgentTrace from '@/components/AgentTrace.vue'
 import BilingualPane from '@/components/BilingualPane.vue'
 import CitationChip from '@/components/CitationChip.vue'
@@ -29,10 +30,25 @@ const KIND_LABELS: Record<'added' | 'removed' | 'modified', string> = {
 const DIFF_GROUP_ORDER = ['added', 'modified', 'removed'] as const
 
 const route = useRoute()
+const router = useRouter()
+const anchorNotice = ref('')
+const answerModel = ref('')
+let documentRequest = 0
 const paper = ref<Paper | null>(null)
 const outline = ref<OutlineItem[]>([])
 const references = ref<ReferenceItem[]>([])
 const page = ref(1)
+const linked = ref(true)
+const position = ref<ReadingPosition | null>(null)
+function syncPosition(pos: ReadingPosition) {
+  if (!linked.value || focusMode.value) return
+  highlight.value = null
+  page.value = pos.page
+  position.value = pos
+}
+function toggleLink() {
+  linked.value = !linked.value
+}
 const numPages = ref(0)
 const highlight = ref<{
   bbox: number[]
@@ -46,6 +62,12 @@ const trace = ref<string[]>([])
 const asking = ref(false)
 const loading = ref(false)
 const failure = ref('')
+const missingReferences = computed(() => {
+  const gaps = paper.value?.metadata.reference_gaps
+  return Array.isArray(gaps) ? gaps.filter(Number.isInteger) : []
+})
+const rebuilding = ref(false)
+const repairMessage = ref('')
 const parseWarnings = computed(() => {
   const values = paper.value?.metadata.parse_warnings
   return Array.isArray(values) ? values.filter((v): v is string => typeof v === 'string') : []
@@ -63,7 +85,7 @@ const translating = ref(false)
 const targetLanguage = ref('zh-CN')
 const wholeTranslation = ref<TranslationJob | null>(null)
 const structureBusy = ref(false)
-const citationReturn = ref<{ page: number; bbox: number[] | null; space: 'bottom-left' | 'top-left' } | null>(null)
+const citationReturn = ref<{ page: number; id: string } | null>(null)
 let translationTimer: ReturnType<typeof setTimeout> | undefined
 let translationRun = 0
 const wholeTranslationActive = computed(() => ['queued', 'running'].includes(wholeTranslation.value?.status ?? ''))
@@ -130,6 +152,17 @@ const pageBlocks = ref<Block[]>([])
 let pageRequest = 0
 
 async function load(): Promise<void> {
+  const request = ++documentRequest
+  ++pageRequest
+  pageBlocks.value = []
+  anchorNotice.value = ''
+  repairMessage.value = ''
+  numPages.value = 0
+  question.value = ''
+  answer.value = ''
+  citations.value = []
+  position.value = null
+  highlight.value = null
   translationRun += 1
   clearTimeout(translationTimer)
   wholeTranslation.value = null
@@ -146,6 +179,7 @@ async function load(): Promise<void> {
       api.readerOutline(paperId.value),
       api.readerReferences(paperId.value).catch(() => [] as ReferenceItem[]),
     ])
+    if (request !== documentRequest) return
     paper.value = detail
     outline.value = tree
     references.value = refs
@@ -160,13 +194,17 @@ async function load(): Promise<void> {
     focusMode.value = false
     assistantOpen.value = false
     const queryPage = Number(route.query.page)
-    page.value = Number.isFinite(queryPage) && queryPage > 0 ? queryPage : 1
+    const target = Number.isInteger(queryPage) && queryPage > 0 ? Math.min(queryPage, detail.pages || 1) : 1
+    navigate(target, typeof route.query.block === 'string' ? route.query.block : '')
     await loadPageBlocks()
-    void loadVersions()
+    if (request === documentRequest) void loadVersions()
   } catch (error) {
-    failure.value = errorMessage(error)
+    if (request === documentRequest) failure.value = errorMessage(error)
   } finally {
-    loading.value = false
+    if (request === documentRequest) {
+      loading.value = false
+      if (position.value) revealReader()
+    }
   }
 }
 
@@ -192,7 +230,9 @@ async function loadPageBlocks(): Promise<void> {
     const blocks = await api.pageBlocks(paperId.value, page.value)
     if (request === pageRequest) {
       pageBlocks.value = blocks
+      checkAnchor()
       const cached = await api.translatedPage(paperId.value, page.value, targetLanguage.value)
+        .catch(() => [] as TranslatedBlock[])
       if (request === pageRequest) mergeTranslations(cached)
     }
   } catch (error) {
@@ -212,9 +252,12 @@ onBeforeUnmount(() => {
   clearTimeout(translationTimer)
   window.removeEventListener('keydown', onKeydown)
 })
-watch(() => route.params.id, load)
+watch(() => [route.params.id, route.query.page, route.query.block], load)
 watch(() => page.value, () => {
-  void loadPageBlocks()
+  if (!loading.value) {
+    pageBlocks.value = []
+    void loadPageBlocks()
+  }
 })
 
 function onLoaded(total: number): void {
@@ -224,31 +267,42 @@ function onLoaded(total: number): void {
   }
 }
 
-function goTo(target: number): void {
-  page.value = Math.min(Math.max(target, 1), numPages.value || target)
-  highlight.value = null
+function revealReader() {
+  void nextTick(() => {
+    document.querySelector('.pdf-toolbar')?.scrollIntoView({ block: 'start' })
+  })
 }
 
-function chooseOutline(item: OutlineItem): void {
-  page.value = item.page
-  highlight.value = null
+function checkAnchor() {
+  const pos = position.value
+  if (pos?.source !== 'navigation' || pos.page !== page.value) return
+  const block = pageBlocks.value.find(b => b.id === pos.id)
+  anchorNotice.value = block?.bbox || highlight.value ? ''
+    : block ? '该段落缺少版面坐标，已定位到对照文本。' : '未找到原段落，已定位到对应页。'
 }
 
-function selectCitation(citation: Citation): void {
-  page.value = citation.page
-  highlight.value = citation.bbox
-    ? { bbox: citation.bbox, space: citation.bbox_space }
-    : null
-}
-
-function selectReference(item: ReferenceItem): void {
-  if (!item.page) {
-    return
+function navigate(target: number, id = '', fallback: typeof highlight.value = null) {
+  const next = Math.min(Math.max(target, 1), numPages.value || target)
+  const same = page.value === next
+  page.value = next
+  anchorNotice.value = ''
+  position.value = id ? { id, page: next, fraction: 0, source: 'navigation' } : null
+  highlight.value = fallback
+  if (!loading.value) {
+    if (same) checkAnchor()
+    revealReader()
   }
-  page.value = item.page
-  highlight.value = item.bbox
-    ? { bbox: item.bbox, space: 'bottom-left' }
-    : null
+}
+
+function goTo(target: number) { navigate(target) }
+function chooseOutline(item: OutlineItem) { navigate(item.page, item.block_id) }
+function selectCitation(citation: Citation) {
+  assistantOpen.value = false
+  navigate(citation.page, citation.block_id,
+    citation.bbox ? { bbox: citation.bbox, space: citation.bbox_space } : null)
+}
+function selectReference(item: ReferenceItem) {
+  if (item.page) navigate(item.page, item.block_id)
 }
 
 async function ask(): Promise<void> {
@@ -260,6 +314,7 @@ async function ask(): Promise<void> {
   failure.value = ''
   try {
     const response = await api.ask(text, [paperId.value])
+    answerModel.value = response.model
     answer.value = response.answer
     answerGrounded.value = response.grounded
     citations.value = response.citations
@@ -370,17 +425,13 @@ async function recognizePage(): Promise<void> {
   finally { structureBusy.value = false }
 }
 
-function syncPage(target: number): void {
-  goTo(target)
-}
 
 function jumpReference(index: number | string, sourcePage?: number, blockId?: string): void {
   const item = references.value.find((ref) => typeof index === 'number' ? ref.index === index : ref.label === index)
   if (!item) {
     return
   }
-  const source = pageBlocks.value.find((block) => block.id === blockId)
-  citationReturn.value = { page: sourcePage ?? page.value, bbox: source?.bbox ?? null, space: source?.bbox_space ?? 'bottom-left' }
+  citationReturn.value = { page: sourcePage ?? page.value, id: blockId ?? '' }
   const referenceId = item.reference_id ?? item.block_id
   highlightRefId.value = referenceId
   window.setTimeout(() => {
@@ -397,15 +448,26 @@ function jumpReference(index: number | string, sourcePage?: number, blockId?: st
 }
 
 async function rebuildReferences(): Promise<void> {
-  try { await api.rebuildReferences(paperId.value); references.value = await api.readerReferences(paperId.value) }
-  catch (error) { failure.value = errorMessage(error) }
+  if (rebuilding.value) return
+  const id = paperId.value
+  rebuilding.value = true
+  repairMessage.value = ''
+  try {
+    const result = await api.rebuildReferences(id)
+    const refs = await api.readerReferences(id)
+    if (id !== paperId.value || !paper.value) return
+    references.value = refs
+    paper.value.metadata.reference_gaps = result.gaps
+    repairMessage.value = '已核对 ' + result.count + ' 条参考文献' +
+      (result.repairs.length ? '，其中 ' + result.repairs.length + ' 条来自局部 OCR，请对照原文。' : '。')
+    await loadPageBlocks()
+  } catch (error) { failure.value = errorMessage(error) }
+  finally { rebuilding.value = false }
 }
 
 function returnToCitation(): void {
   if (!citationReturn.value) return
-  page.value = citationReturn.value.page
-  highlight.value = { bbox: citationReturn.value.bbox ?? [], space: citationReturn.value.space }
-  if (!citationReturn.value.bbox) highlight.value = null
+  navigate(citationReturn.value.page, citationReturn.value.id)
   citationReturn.value = null
 }
 
@@ -440,13 +502,14 @@ async function runDiff(): Promise<void> {
 }
 
 function selectChange(change: VersionChange): void {
-  if (change.new_page == null) {
-    return
+  if (change.new_page != null) {
+    navigate(change.new_page, change.new_block_id ?? '',
+      !change.new_block_id && change.new_bbox ? { bbox: change.new_bbox, space: 'bottom-left' } : null)
+  } else if (diff.value && change.old_page) {
+    void router.push({ path: '/reader/' + diff.value.old_id, query: {
+      page: change.old_page, block: change.old_block_id, from: 'diff',
+    } })
   }
-  page.value = change.new_page
-  highlight.value = change.new_bbox
-    ? { bbox: change.new_bbox, space: 'bottom-left' }
-    : null
 }
 
 function trimmedChangeText(change: VersionChange): string {
@@ -499,10 +562,15 @@ function trimmedChangeText(change: VersionChange): string {
         <button class="btn btn-ghost btn-small" :disabled="structureBusy" @click="recognizePage">
           {{ structureBusy ? '识别中…' : '识别本页公式 / 表格' }}
         </button>
-        <button v-if="citationReturn" class="btn btn-ghost btn-small" @click="returnToCitation">返回引用处</button>
+
       </div>
       <p class="faint">译文自动保存，可停止后继续；公式、代码和参考文献保留原文。图像识别结果请对照原页核对。</p>
     </div>
+    <p v-if="missingReferences.length" role="status" class="error-line">
+      参考文献编号缺失 {{ missingReferences.slice(0, 12).join('、') }}，识别结果待核对。
+      <button class="btn btn-ghost btn-small" :disabled="rebuilding" @click="rebuildReferences">{{ rebuilding ? '正在复查原页…' : '复查缺号' }}</button>
+    </p>
+    <p v-if="repairMessage" role="status">{{ repairMessage }}</p>
     <p v-for="warning in parseWarnings" :key="warning" class="error-line">{{ warning }}</p>
     <div v-if="loading" class="empty">正在打开论文…</div>
 
@@ -517,6 +585,7 @@ function trimmedChangeText(change: VersionChange): string {
             v-for="item in outline"
             :key="item.block_id"
             class="outline-item"
+            :aria-current="position?.id === item.block_id ? 'location' : undefined"
             type="button"
             :style="{ paddingLeft: `${10 + (item.level - 1) * 10}px` }"
             @click="chooseOutline(item)"
@@ -529,7 +598,7 @@ function trimmedChangeText(change: VersionChange): string {
         <div class="panel-head ref-head">
           <span class="panel-title">参考文献</span>
           <span class="mono faint">{{ references.length }}</span>
-          <button class="btn btn-ghost btn-small" @click="rebuildReferences">重建条目</button>
+          <button class="btn btn-ghost btn-small" :disabled="rebuilding" @click="rebuildReferences">{{ rebuilding ? '核对中…' : '重建条目' }}</button>
         </div>
         <div class="outline-list ref-list">
           <button
@@ -554,6 +623,11 @@ function trimmedChangeText(change: VersionChange): string {
 
       <div class="pdf-column">
         <div class="pdf-toolbar">
+          <RouterLink v-if="route.query.from === 'chat'" class="btn btn-small"
+            :to="{ path: '/chat', query: { returnTo: route.query.returnTo } }">返回问答</RouterLink>
+          <button v-if="route.query.from === 'diff'" class="btn btn-small" @click="router.back()">返回新版</button>
+          <button v-if="citationReturn" class="btn btn-small" @click="returnToCitation">返回引用处</button>
+          <span v-if="anchorNotice" role="status" class="muted">{{ anchorNotice }}</span>
           <div class="row">
             <button
               class="btn btn-ghost btn-small"
@@ -609,6 +683,10 @@ function trimmedChangeText(change: VersionChange): string {
           <div class="row">
             <button
               class="btn btn-ghost btn-small"
+              v-if="!focusMode" :aria-pressed="linked" :class="{ 'btn-active': linked }"
+              @click="toggleLink"
+            >{{ linked ? '段落联动已开' : '段落联动已关' }}</button>
+            <button class="btn btn-ghost btn-small"
               :class="{ 'btn-active': focusMode }"
               type="button"
               @click="toggleFocus"
@@ -634,6 +712,8 @@ function trimmedChangeText(change: VersionChange): string {
               :page="page"
               :zoom="zoom"
               :highlight="highlight"
+              :blocks="pageBlocks" :linked="linked && !focusMode" :position="position"
+              @position="syncPosition"
               @loaded="onLoaded"
             />
           </div>
@@ -646,7 +726,8 @@ function trimmedChangeText(change: VersionChange): string {
             :translating="translating"
             :translate-text="translateTextForHover"
             @translate-page="translatePage"
-            @sync-page="syncPage"
+            :linked="linked && !focusMode" :position="position"
+            @position="syncPosition"
             @jump-reference="jumpReference"
           />
         </div>
@@ -699,7 +780,7 @@ function trimmedChangeText(change: VersionChange): string {
                     :key="index"
                     class="diff-item"
                     type="button"
-                    :disabled="change.new_page == null"
+                    :disabled="change.new_page == null && change.old_page == null"
                     @click="selectChange(change)"
                   >
                     <span class="mono faint diff-page">
@@ -774,7 +855,7 @@ function trimmedChangeText(change: VersionChange): string {
           </form>
 
           <div v-if="answer" class="answer-block">
-            <p class="faint">{{ answerGrounded ? '证据检查通过' : '证据检查未全部通过，请核对原文' }}</p>
+            <p class="faint">{{ answerModel === 'extractive-fallback' ? '原文摘录' : answerGrounded ? '证据检查通过' : '证据检查未全部通过，请核对原文' }}</p>
             <p class="answer-text" v-html="formatAnswer(answer)"></p>
             <div v-if="citations.length" class="citation-list">
               <CitationChip
@@ -834,7 +915,7 @@ function trimmedChangeText(change: VersionChange): string {
   text-align: left;
 }
 
-.outline-item:hover {
+.outline-item[aria-current], .outline-item:hover {
   border-left-color: var(--petrol);
   background: var(--paper-2);
   color: var(--ink);
@@ -877,6 +958,7 @@ function trimmedChangeText(change: VersionChange): string {
 }
 
 .pdf-toolbar {
+  scroll-margin-top: 66px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

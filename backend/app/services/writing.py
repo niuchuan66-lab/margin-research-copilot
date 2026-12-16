@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 import re
 
 from app.core.config import settings
@@ -288,23 +289,43 @@ async def render_figure_llm(kind: str, spec: str) -> FigureResponse:
     return render_figure(kind, code)
 
 
-def csv_to_chart(csv_text: str, title: str, chart_type: str = "line") -> ChartResponse:
+def csv_to_chart(
+    csv_text: str, title: str, chart_type: str = "line", *, preview: bool = True
+) -> ChartResponse:
     if chart_type not in {"line", "bar", "radar", "radar3d"}:
         raise ValueError(f"不支持的图表类型: {chart_type}")
-    text = csv_text.lstrip("﻿")
-    reader = csv.DictReader(io.StringIO(text))
-    columns = [column for column in (reader.fieldnames or []) if column]
-    rows = [
-        row
-        for row in reader
-        if any(str(value).strip() for value in row.values() if value is not None)
-    ][:200]
-    if not columns or not rows:
+    try:
+        reader = csv.reader(io.StringIO(csv_text.lstrip("\ufeff")), strict=True)
+        columns = [v.strip() for v in next(reader, [])]
+        if not 2 <= len(columns) <= 9 or not all(columns) or len(set(columns)) != len(columns):
+            raise ValueError("请选择一列类别和 1 至 8 个数值指标，列名须非空且唯一")
+        if any(len(c) > 80 for c in columns):
+            raise ValueError("列名不能超过 80 个字符")
+        rows = []
+        for number, fields in enumerate(reader, 2):
+            if not fields:
+                continue
+            if len(fields) != len(columns):
+                raise ValueError(f"第 {number} 行与表头列数不一致")
+            if len(rows) >= 200 or (chart_type.startswith("radar") and len(rows) >= 20):
+                raise ValueError("折线和柱状图最多 200 行，雷达图最多 20 行，请先筛选数据")
+            row = dict(zip(columns, (v.strip() for v in fields), strict=True))
+            if not row[columns[0]] or len(row[columns[0]]) > 120:
+                raise ValueError(f"第 {number} 行类别为空或超过 120 个字符")
+            for c in columns[1:]:
+                value = _number(row[c])
+                if value is None:
+                    raise ValueError(f"第 {number} 行「{c}」需要有效数值，请检查空值、单位或异常值")
+                if chart_type.startswith("radar") and value < 0:
+                    raise ValueError("雷达图仅支持非负指标，请改用折线图或柱状图")
+            rows.append(row)
+    except csv.Error as exc:
+        raise ValueError("CSV 引号或分隔符不完整") from exc
+    if not rows:
         raise ValueError("CSV 需要表头和至少一行数据")
-
-    numeric_columns = [column for column in columns if _is_numeric_column(rows, column)][:8]
-    if not numeric_columns:
-        raise ValueError("CSV 中没有可绘制的数值列")
+    x_column, *series_columns = columns
+    if chart_type == "radar3d" and len(series_columns) < 3:
+        raise ValueError("三维雷达图至少需要 3 个数值指标")
     if chart_type == "radar3d":
         import base64
 
@@ -316,16 +337,9 @@ def csv_to_chart(csv_text: str, title: str, chart_type: str = "line") -> ChartRe
             columns=columns,
             rows=[{column: _cell(row.get(column)) for column in columns} for row in rows],
         )
-        result.preview_png = base64.b64encode(render_chart(result, title, chart_type)).decode()
+        if preview:
+            result.preview_png = base64.b64encode(render_chart(result, title, chart_type)).decode()
         return result
-
-    x_column = next(
-        (column for column in columns if column not in numeric_columns),
-        columns[0],
-    )
-    series_columns = [column for column in numeric_columns if column != x_column]
-    if not series_columns:
-        raise ValueError("CSV 至少需要一列类别 + 一列数值，或两列数值")
 
     categories = [_cell(row.get(x_column)) for row in rows]
     series = []
@@ -336,7 +350,7 @@ def csv_to_chart(csv_text: str, title: str, chart_type: str = "line") -> ChartRe
                 {
                     "name": column,
                     "type": "line",
-                    "smooth": True,
+                    "smooth": False,
                     "symbol": "circle",
                     "symbolSize": 6,
                     "showSymbol": len(rows) <= 24,
@@ -463,14 +477,38 @@ def csv_to_chart(csv_text: str, title: str, chart_type: str = "line") -> ChartRe
 
 
 async def csv_to_chart_llm(csv_text: str, title: str, chart_type: str = "line") -> ChartResponse:
-    base = csv_to_chart(csv_text, title, chart_type)
+    import asyncio
+
+    base = await asyncio.to_thread(csv_to_chart, csv_text, title, chart_type)
+    from app.services.chart_sources import chart_sources
+
+    base.scripts = chart_sources(base, title, chart_type)
+    summaries = []
+    for metric in base.columns[1:]:
+        values = [float(r[metric].replace(",", "")) for r in base.rows]
+        trend = (
+            "递增"
+            if all(a < b for a, b in zip(values, values[1:], strict=False))
+            else "递减"
+            if all(a > b for a, b in zip(values, values[1:], strict=False))
+            else "不变"
+            if min(values) == max(values)
+            else "有波动"
+        )
+        if len(values) == 1:
+            summaries.append(f"{metric} 为 {values[0]:g}")
+        else:
+            summaries.append(f"{metric} 范围 {min(values):g} 至 {max(values):g}（按行{trend}）")
+    evidence = f"共 {len(base.rows)} 组，" + "，".join(summaries) + "。"
+    base.caption += evidence
     if not settings.llm_configured:
         return base
     prompt = (
         "你是学术图表助手。根据下面的数据写一句中文学术图注，"
         "只描述数据中可见的趋势或差异，不得编造数值或原因。\n"
         f"图表标题：{title}\n图表类型：{chart_type}\n"
-        f"数据（前 10 行）：{json.dumps(base.rows[:10], ensure_ascii=False)}\n"
+        f"数据概况：{evidence}；按行排列的首末数据："
+        f"{json.dumps([base.rows[0], base.rows[-1]], ensure_ascii=False)}\n"
         "要求：40–120 字，点出主要趋势或最大差异，不要重复“图 1”，"
         "不要使用 Markdown，不要出现编造的统计显著性。"
     )
@@ -483,7 +521,7 @@ async def csv_to_chart_llm(csv_text: str, title: str, chart_type: str = "line") 
         line = " ".join(raw.split()).strip().strip('"')
         line = re.sub(r"^图\s*\d+[.、:：]\s*", "", line)
         if len(line) >= 10:
-            base.caption = f"图 1. {title}：{line[:180]}"
+            base.caption = f"图 1. {title}：{line[:180]} {evidence}"
     return base
 
 
@@ -509,26 +547,21 @@ def _paper_year(paper: Paper) -> int | None:
         return None
 
 
-def _is_numeric_column(rows: list[dict], column: str) -> bool:
-    values = [row.get(column) for row in rows]
-    non_empty = [value for value in values if str(value or "").strip()]
-    if not non_empty:
-        return False
-    numeric = [value for value in non_empty if _number(value) is not None]
-    return len(numeric) >= 1 and len(numeric) / len(non_empty) >= 0.5
-
-
 def _number(value) -> float | None:
-    if value is None:
+    text = str(value).strip()
+    if not re.fullmatch(
+        r"[+-]?(?:(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?",
+        text,
+    ):
         return None
-    text = str(value).replace(",", "").strip()
-    if not text:
+    x = float(text.replace(",", ""))
+    if (
+        not math.isfinite(x)
+        or abs(x) > 1e100
+        or (x == 0 and re.search("[1-9]", text.lower().split("e")[0]))
+    ):
         return None
-    try:
-        return float(text)
-    except ValueError:
-        match = re.search(r"-?\d+(?:\.\d+)?", text)
-        return float(match.group()) if match else None
+    return x
 
 
 def _cell(value) -> str:

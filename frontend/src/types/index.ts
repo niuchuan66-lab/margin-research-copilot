@@ -115,6 +115,8 @@ export interface DedupActionResponse {
 
 export interface VersionChange {
   kind: 'added' | 'removed' | 'modified'
+  new_block_id?: string | null
+  old_block_id?: string | null
   new_page: number | null
   new_bbox: number[] | null
   old_page: number | null
@@ -219,6 +221,7 @@ export interface FigureResponse {
 }
 
 export interface ChartResponse {
+  scripts: Record<string, string>
   option: Record<string, unknown>
   caption: string
   columns: string[]
@@ -291,4 +294,7 @@ export interface HealthResponse {
   version: string
   capabilities: Record<string, boolean>
   degraded: string[]
+  llm_status: string
+  llm_reason?: string | null
+  llm_model?: string | null
 }

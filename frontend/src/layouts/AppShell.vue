@@ -1,14 +1,48 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 
-import { API_BASE } from '@/api/client'
+import { api } from '@/api/endpoints'
+import type { HealthResponse } from '@/types'
 
 const route = useRoute()
 
-const remoteApi = computed(() => /^https?:\/\//.test(API_BASE))
-const workspaceLabel = computed(() => (remoteApi.value ? '云端工作区' : '本地工作区'))
-const apiLabel = computed(() => (remoteApi.value ? 'API 在线' : 'API 本地'))
+const health = ref<HealthResponse>()
+const checking = ref(false)
+const offline = ref(false)
+const reasons: Record<string, string> = {
+  auth: '模型授权异常', rate_limit: '模型限流', timeout: '模型超时',
+  model_request: '模型请求被拒', transport: '模型连接失败', stream_interrupted: '生成中断',
+}
+const label = computed(() => {
+  const h = health.value
+  if (checking.value) return '正在检测模型…'
+  if (offline.value) return '服务连接失败 · 重试'
+  if (h?.llm_status === 'ready') return '模型可用'
+  if (h?.llm_status === 'unavailable') return (reasons[h.llm_reason ?? ''] ?? '模型暂不可用') + ' · 原文摘录'
+  if (h?.llm_status === 'unconfigured') return '未配置模型 · 原文摘录'
+  return '检测模型'
+})
+let timer: number
+async function refresh(deep = false) {
+  if (checking.value) return
+  checking.value = deep
+  try {
+    const result = await api.health(deep)
+    if (deep || !checking.value) { health.value = result; offline.value = false }
+  } catch { offline.value = true }
+  finally { if (deep) checking.value = false }
+}
+onMounted(() => {
+  void refresh()
+  timer = window.setInterval(() => { if (!document.hidden) void refresh() }, 20000)
+  window.addEventListener('margin:health', afterAnswer)
+})
+function afterAnswer() { void refresh() }
+onBeforeUnmount(() => {
+  clearInterval(timer)
+  window.removeEventListener('margin:health', afterAnswer)
+})
 
 const nav = [
   { to: '/library', label: '书架' },
@@ -40,8 +74,8 @@ const currentTitle = computed(() => String(route.meta.title ?? 'Margin'))
       </nav>
 
       <div class="rail-foot">
-        <span class="rail-note">{{ workspaceLabel }}</span>
-        <span class="rail-version">v0.2</span>
+        <span class="rail-note">科研工作区</span>
+        <span class="rail-version" v-if="health">v{{ health.version }}</span>
       </div>
     </aside>
 
@@ -49,8 +83,10 @@ const currentTitle = computed(() => String(route.meta.title ?? 'Margin'))
       <header class="topbar">
         <div class="topbar-title">{{ currentTitle }}</div>
         <div class="topbar-actions">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span class="muted">{{ apiLabel }}</span>
+          <button type="button" class="btn btn-ghost btn-small" :disabled="checking"
+            :title="(health?.llm_model ?? '模型状态') + ' · 点击重新检测'" @click="refresh(true)">
+            <span role="status">{{ label }}</span>
+          </button>
           <RouterLink class="btn btn-ghost" to="/library">上传 PDF</RouterLink>
         </div>
       </header>

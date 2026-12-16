@@ -29,7 +29,7 @@ import type {
 import { apiFetch } from './client'
 
 export const api = {
-  health: () => apiFetch<HealthResponse>('/health'),
+  health: (deep = false) => apiFetch<HealthResponse>(deep ? '/health?deep=true' : '/health'),
 
   listPapers: () => apiFetch<PaperSummary[]>('/papers'),
   getPaper: (paperId: string, includeBlocks = true) =>
@@ -76,7 +76,7 @@ export const api = {
     apiFetch<OutlineItem[]>(`/reader/${paperId}/outline`),
   readerReferences: (paperId: string) =>
     apiFetch<ReferenceItem[]>(`/reader/${paperId}/references`),
-  rebuildReferences: (paperId: string) => apiFetch(`/reader/${paperId}/references/rebuild`, { method: 'POST' }),
+  rebuildReferences: (paperId: string) => apiFetch<{count: number; gaps: number[]; repairs: unknown[]}>(`/reader/${paperId}/references/rebuild`, { method: 'POST' }),
   translate: (paperId: string, blockIds: string[], targetLang = 'zh-CN') =>
     apiFetch<TranslatedBlock[]>('/reader/translate', {
       method: 'POST',

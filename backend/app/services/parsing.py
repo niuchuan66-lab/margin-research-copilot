@@ -1021,6 +1021,9 @@ def parse_pdf(
             raise ParseError("没有提取到文本；扫描件需要安装 RapidOCR/PaddleOCR")
         parsed.references = extract_references(path, max_tail_pages=60 if total > 100 else 0)
         recover_references(parsed)
+        from app.services.reference_repair import repair_scanned_references
+
+        repair_scanned_references(path, parsed)
         return parsed
     finally:
         close = getattr(pdf, "close", None)

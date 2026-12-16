@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
+import { readingLine, targetScroll, positionAt, useScrollLink, type ReadingPosition } from '@/lib/reading'
 import type { Block, TranslatedBlock } from '@/types'
 import StructuredBlock from './StructuredBlock.vue'
 import { API_BASE } from '@/api/client'
@@ -43,6 +44,8 @@ interface HoverState {
 
 const props = defineProps<{
   paperId: string
+  linked: boolean
+  position: ReadingPosition | null
   referenceLabels?: string[]
   page: number
   blocks: Block[]
@@ -53,7 +56,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'translate-page': []
-  'sync-page': [page: number]
+  position: [ReadingPosition]
   'jump-reference': [index: number | string, page: number, blockId: string]
 }>()
 
@@ -133,6 +136,10 @@ const groups = computed<Group[]>(() => {
       }
     }
   }
+  const order = new Map(props.blocks.map((block, i) => [block.id, i]))
+  result.find(group => group.page === props.page)?.blocks.sort(
+    (a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity),
+  )
   result.sort((a, b) => a.page - b.page)
   return result
 })
@@ -172,78 +179,44 @@ function citationParts(text: string): CitationPart[] {
 // ---------- 页级 / 块级同步滚动 ----------
 
 const listRef = ref<HTMLDivElement | null>(null)
-let observer: IntersectionObserver | null = null
-let suppressUntil = 0
-
-function scrollToPage(target: number): void {
-  const container = listRef.value
-  if (!container) {
-    return
-  }
-  const element = container.querySelector<HTMLElement>(`[data-page="${target}"]`)
-  if (!element) {
-    return
-  }
-  suppressUntil = Date.now() + 500
-  container.scrollTop +=
-    element.getBoundingClientRect().top - container.getBoundingClientRect().top - 10
-}
-
-function observeGroups(): void {
-  observer?.disconnect()
-  const container = listRef.value
-  if (!container || !observer) {
-    return
-  }
-  container.querySelectorAll('[data-page]').forEach((element) => {
-    observer?.observe(element)
+watch(() => props.position, pos => {
+  if (pos?.source === 'navigation') scrollLink.cancel()
+}, { flush: 'sync' })
+const scrollLink = useScrollLink(() => {
+  const el = listRef.value
+  if (!el || !props.linked) return
+  const y = el.getBoundingClientRect().top + readingLine(el) - el.scrollTop
+  const spans = Array.from(el.querySelectorAll<HTMLElement>('[data-block]'), (item) => {
+    const bounds = item.getBoundingClientRect()
+    return { id: item.dataset.block!, page: Number(item.dataset.number),
+      top: bounds.top, height: bounds.height }
   })
-}
-
-function onIntersect(entries: IntersectionObserverEntry[]): void {
-  if (Date.now() < suppressUntil) {
-    return
-  }
-  let best: IntersectionObserverEntry | null = null
-  for (const entry of entries) {
-    if (!entry.isIntersecting) {
-      continue
-    }
-    if (!best || entry.boundingClientRect.top < best.boundingClientRect.top) {
-      best = entry
-    }
-  }
-  if (!best) {
-    return
-  }
-  const targetPage = Number((best.target as HTMLElement).dataset.page)
-  if (Number.isFinite(targetPage) && targetPage !== props.page) {
-    emit('sync-page', targetPage)
-  }
-}
-
-watch(groups, () => {
-  void nextTick(() => {
-    scrollToPage(props.page)
-    observeGroups()
-  })
+  const pos = positionAt(spans, y, 'text')
+  if (pos) emit('position', pos)
 })
 
-onMounted(() => {
-  observer = new IntersectionObserver(onIntersect, {
-    root: listRef.value,
-    threshold: [0, 0.25, 0.5, 0.75, 1],
-  })
-  void nextTick(() => {
-    scrollToPage(props.page)
-    observeGroups()
-  })
-})
+function follow() {
+  const el = listRef.value
+  const pos = props.position
+  if (!el || pos?.source === 'text') return
+  const item = pos
+    ? el.querySelector<HTMLElement>('[data-block="' + CSS.escape(pos.id) + '"]')
+    : el.querySelector<HTMLElement>('[data-page="' + props.page + '"]')
+  if (!item) {
+    // The destination page may still be loading. Ignore pending scroll events
+    // from the source link until its block is replaced.
+    scrollLink.move(el, el.scrollTop)
+    return
+  }
+  const bounds = item.getBoundingClientRect()
+  const top = el.scrollTop + bounds.top - el.getBoundingClientRect().top
+  scrollLink.move(el, pos ? targetScroll(el, top + pos.fraction * bounds.height,
+    pos.source === 'navigation') : top - 10)
+}
 
-onBeforeUnmount(() => {
-  observer?.disconnect()
-  observer = null
-})
+watch([groups, () => props.position], follow, { flush: 'post' })
+onMounted(() => { void nextTick(follow) })
+onBeforeUnmount(() => { cancelHover(); keepHover() })
 
 // ---------- 悬停翻译（500ms + 缓存） ----------
 
@@ -392,7 +365,7 @@ async function translateSelection(): Promise<void> {
           </p>
         </div>
       </details>
-      <div ref="listRef" class="bilingual-list" @mouseup="captureSelection">
+      <div ref="listRef" class="bilingual-list" @mouseup="captureSelection" @scroll.passive="scrollLink.scroll">
         <section
           v-for="group in groups"
           :key="group.page"
@@ -403,6 +376,8 @@ async function translateSelection(): Promise<void> {
           <div
             v-for="block in group.blocks"
             :key="block.id"
+            :data-block="block.id" :data-number="group.page"
+            :data-active="position?.id === block.id || undefined"
             :class="['bilingual-block', block.kind ? `kind-${block.kind}` : '']"
           >
             <span v-if="kindLabel(block.kind)" class="kind-tag">{{ kindLabel(block.kind) }}</span>
@@ -526,8 +501,14 @@ async function translateSelection(): Promise<void> {
 }
 
 .bilingual-block {
-  padding: 6px 0;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--rule-soft);
+}
+
+.bilingual-block[data-active] {
+  background: #f5ecd5;
+  box-shadow: inset 3px 0 var(--highlight);
+  padding-inline: 8px;
 }
 
 .bilingual-block:last-child {

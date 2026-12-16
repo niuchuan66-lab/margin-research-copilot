@@ -67,6 +67,9 @@ def expand_hits(
     return expanded[:limit]
 
 
+_GPU_COUNT = re.compile(r"\b\d+\s+(?:(?:NVIDIA|AMD|Tesla|GeForce)\s+)*[A-Z]+\d+\w*\s+GPUs?\b", re.I)
+
+
 def retrieve_hits(
     question: str,
     paper_ids: list[str] | None = None,
@@ -76,6 +79,19 @@ def retrieve_hits(
 
     index = get_index()
     if not paper_ids or len(paper_ids) <= 1:
+        if re.search(r"gpu|显卡", question, re.I):
+            # English plural forms often dominate the methods section.
+            raw = index.search_hybrid(
+                question + " GPUs GPU", paper_ids=paper_ids, top_k=max(12, top_k)
+            )
+            if paper_ids:
+                extra = index.search_hybrid("trained GPUs", paper_ids=paper_ids, top_k=10)
+                raw.extend(pair for pair in extra if pair[0].id not in {c.id for c, _ in raw})
+                focused = [pair for pair in raw if _GPU_COUNT.search(pair[0].text)]
+                if focused and re.search(r"型号|多少|几块|how many|what gpu", question, re.I):
+                    focused.sort(key=lambda p: "NVIDIA" in p[0].text, reverse=True)
+                    return focused[:top_k]
+            return expand_hits(raw[:top_k])
         return expand_hits(index.search_hybrid(question, paper_ids=paper_ids, top_k=top_k))
     per_paper = max(3, top_k)
     buckets = [
@@ -109,6 +125,15 @@ def _citations_from_hits(hits: list[tuple[Chunk, float]], question: str) -> list
 def _extractive_answer(question: str, hits: list[tuple[Chunk, float]]) -> str:
     if not hits:
         return "库中未找到足够依据。请先上传论文，或换一个更具体的问题。"
+    if re.search(r"gpu|显卡", question, re.I) and len({c.paper_id for c, _ in hits}) == 1:
+        matches = []
+        for i, (chunk, _) in enumerate(hits, 1):
+            for sentence in re.split(r"(?<=[.!?])\s+", best_window(chunk.text, question, 600)):
+                if _GPU_COUNT.search(sentence):
+                    rank = (bool(re.search(r"train", sentence, re.I)), "NVIDIA" in sentence)
+                    matches.append((rank, f"[{i}] {sentence.strip()}"))
+        if matches:
+            return "原文中的 GPU 配置：\n" + max(matches, key=lambda m: m[0])[1]
     lines = ["根据检索到的原文，最相关的内容如下："]
     for index, (chunk, _score) in enumerate(hits, start=1):
         quote = best_window(chunk.text, question, 900).replace("\n", " ").strip()

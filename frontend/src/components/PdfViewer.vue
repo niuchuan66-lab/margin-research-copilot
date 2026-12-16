@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { readingLine, targetScroll, positionAt, useScrollLink, type ReadingPosition, type Span } from '@/lib/reading'
+import type { Block } from '@/types'
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
@@ -14,6 +16,9 @@ interface Highlight {
 const props = withDefaults(
   defineProps<{
     url: string
+    blocks: Block[]
+    linked: boolean
+    position: ReadingPosition | null
     page?: number
     zoom?: number
     highlight?: Highlight | null
@@ -21,7 +26,7 @@ const props = withDefaults(
   { page: 1, zoom: 1, highlight: null },
 )
 
-const emit = defineEmits<{ loaded: [number] }>()
+const emit = defineEmits<{ loaded: [number]; position: [ReadingPosition] }>()
 const shellRef = ref<HTMLDivElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const state = ref<'loading' | 'ready' | 'error'>('loading')
@@ -33,7 +38,7 @@ let renderTask: { cancel: () => void; promise: Promise<unknown> } | null = null
 let resizeObserver: ResizeObserver | null = null
 let renderToken = 0
 let lastWidth = 0
-let highlightContext: { view: number[]; viewport: {
+let highlightContext: { page: number; view: number[]; viewport: {
   convertToViewportRectangle: (rect: number[]) => number[]
 } } | null = null
 
@@ -94,8 +99,10 @@ async function render(reason: 'page' | 'zoom' | 'resize' = 'page'): Promise<void
     if (token !== renderToken) {
       return
     }
-    highlightContext = { view: page.view, viewport: cssViewport }
-    applyHighlight(page.view, cssViewport)
+    highlightContext = { page: pageNumber, view: page.view, viewport: cssViewport }
+    rebuildSpans()
+    if (reason === 'page' && shellRef.value) scrollLink.move(shellRef.value, 0)
+    follow(true)
     state.value = 'ready'
     if (reason === 'resize') {
       lastWidth = shellWidth()
@@ -112,15 +119,71 @@ async function render(reason: 'page' | 'zoom' | 'resize' = 'page'): Promise<void
   }
 }
 
-function applyHighlight(
+interface PdfSpan extends Span { left: number; width: number }
+let spans: PdfSpan[] = []
+function rebuildSpans() {
+  const ctx = highlightContext
+  spans = []
+  if (!ctx || ctx.page !== props.page) return
+  const sameRect = new Map<string, PdfSpan[]>()
+  for (const b of props.blocks) {
+    if (b.page !== ctx.page || b.bbox?.length !== 4) continue
+    const rect = rectangle(ctx.view, ctx.viewport, { bbox: b.bbox, space: b.bbox_space })
+    const span = { ...rect, id: b.id, page: b.page }
+    spans.push(span)
+    const key = [span.left, span.top, span.width, span.height].join(',')
+    const group = sameRect.get(key) ?? []
+    group.push(span)
+    sameRect.set(key, group)
+  }
+  // The parser may split one long paragraph into chunks with the same box.
+  for (const group of sameRect.values()) {
+    group.forEach((span, index) => {
+      span.height /= group.length
+      span.top += span.height * index
+    })
+  }
+}
+
+watch(() => props.position, pos => {
+  if (pos?.source === 'navigation') scrollLink.cancel()
+}, { flush: 'sync' })
+const scrollLink = useScrollLink(() => {
+  const el = shellRef.value
+  if (!el || !props.linked || highlightContext?.page !== props.page) return
+  const y = readingLine(el) - 16
+  const pos = positionAt(spans, y, 'pdf')
+  if (pos) emit('position', pos)
+})
+
+function follow(force = false) {
+  const el = shellRef.value
+  const ctx = highlightContext
+  if (!el || !ctx || ctx.page !== props.page) return
+  const pos = props.position
+  const span = spans.find(b => b.id === pos?.id && b.page === pos.page)
+  const rect = span ?? (props.highlight?.bbox.length === 4
+    ? rectangle(ctx.view, ctx.viewport, props.highlight) : undefined)
+  highlightStyle.value = rect ? {
+    top: rect.top + 'px', left: rect.left + 'px',
+    height: rect.height + 'px', width: rect.width + 'px',
+  } : null
+  if (!rect || (!force && pos?.source === 'pdf')) return
+  if (pos?.source === 'navigation') {
+    const x = rect.left + 16
+    if (x < el.scrollLeft || x + rect.width > el.scrollLeft + el.clientWidth) {
+      el.scrollLeft = Math.max(0, x - 32)
+    }
+  }
+  const y = 16 + rect.top + (pos?.fraction ?? 0) * rect.height
+  scrollLink.move(el, targetScroll(el, y, !pos || pos.source === 'navigation'))
+}
+
+function rectangle(
   pageView: number[],
   viewport: { convertToViewportRectangle: (rect: number[]) => number[] },
-): void {
-  const highlight = props.highlight
-  if (!highlight || highlight.bbox.length !== 4) {
-    highlightStyle.value = null
-    return
-  }
+  highlight: Highlight,
+) {
   const [x0, y0, x1, y1] = highlight.bbox
   let pdfY0 = y0
   let pdfY1 = y1
@@ -134,12 +197,7 @@ function applyHighlight(
   const top = Math.min(rect[1], rect[3])
   const width = Math.abs(rect[2] - rect[0])
   const height = Math.abs(rect[3] - rect[1])
-  highlightStyle.value = {
-    left: `${left}px`,
-    top: `${top}px`,
-    width: `${width}px`,
-    height: `${height}px`,
-  }
+  return { left, top, width, height }
 }
 
 onMounted(() => {
@@ -168,13 +226,12 @@ onBeforeUnmount(() => {
 watch(() => props.url, load)
 watch(() => props.page, () => void render('page'))
 watch(() => props.zoom, () => void render('zoom'))
-watch(() => props.highlight, () => {
-  if (highlightContext) applyHighlight(highlightContext.view, highlightContext.viewport)
-}, { deep: true })
+watch(() => props.blocks, () => { rebuildSpans(); follow() }, { flush: 'post' })
+watch(() => [props.highlight, props.position], () => follow(), { flush: 'post' })
 </script>
 
 <template>
-  <div ref="shellRef" class="pdf-shell">
+  <div ref="shellRef" class="pdf-shell" @scroll.passive="scrollLink.scroll">
     <div v-if="state === 'loading'" class="pdf-status">正在渲染 PDF…</div>
     <div v-else-if="state === 'error'" class="pdf-status pdf-error">
       {{ error || 'PDF 加载失败' }}

@@ -28,7 +28,7 @@ def _env_path(name: str, default: str) -> Path:
 # and model, and reads its key from <NAME>_API_KEY / <NAME>_TOKEN, so switching
 # provider is a single LLM_PROVIDER line.
 LLM_PRESETS: dict[str, tuple[str, str]] = {
-    "modelscope": ("https://api-inference.modelscope.cn/v1", "Qwen/Qwen3.5-35B-A3B"),
+    "modelscope": ("https://api-inference.modelscope.cn/v1", "Qwen/Qwen3.8-Flash-Next"),
     "zhipu": ("https://open.bigmodel.cn/api/paas/v4", "glm-4.7-flash"),
     "deepseek": ("https://api.deepseek.com/v1", "deepseek-chat"),
     "dashscope": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus"),
@@ -76,6 +76,12 @@ def build_llm_chain(env: Mapping[str, str]) -> tuple[LLMProvider, ...]:
         if api_key:
             chain.append(LLMProvider(name, base_url, api_key, model))
             seen.add((base_url, model))
+            if name == "modelscope" and base_url.rstrip("/") == preset[0]:
+                for candidate in env.get("MODELSCOPE_FALLBACK_MODELS", "").split(",")[:3]:
+                    candidate = candidate.strip()
+                    if candidate and (base_url, candidate) not in seen:
+                        chain.append(LLMProvider(name, base_url, api_key, candidate))
+                        seen.add((base_url, candidate))
     else:
         base_url = env.get("LLM_BASE_URL", "").strip()
         api_key = env.get("LLM_API_KEY", "").strip()
@@ -83,6 +89,12 @@ def build_llm_chain(env: Mapping[str, str]) -> tuple[LLMProvider, ...]:
         if base_url and api_key:
             chain.append(LLMProvider("custom", base_url, api_key, model))
             seen.add((base_url, model))
+            if name == "modelscope" and base_url.rstrip("/") == preset[0]:
+                for candidate in env.get("MODELSCOPE_FALLBACK_MODELS", "").split(",")[:3]:
+                    candidate = candidate.strip()
+                    if candidate and (base_url, candidate) not in seen:
+                        chain.append(LLMProvider(name, base_url, api_key, candidate))
+                        seen.add((base_url, candidate))
 
     for raw in env.get("LLM_FALLBACKS", "").split(","):
         fallback = raw.strip().lower()
@@ -99,14 +111,20 @@ def build_llm_chain(env: Mapping[str, str]) -> tuple[LLMProvider, ...]:
     return tuple(chain)
 
 
-_LLM_CHAIN = build_llm_chain(os.environ)
+def runtime_chain(env: Mapping[str, str]) -> tuple[LLMProvider, ...]:
+    # Keep explicit deployment overrides first, even when a previous model retires.
+    defaults = {"MODELSCOPE_FALLBACK_MODELS": "Qwen/Qwen3.8-Flash-Next,Qwen/Qwen3.8-27B"}
+    return build_llm_chain({**defaults, **env})
+
+
+_LLM_CHAIN = runtime_chain(os.environ)
 _LLM_PRIMARY = _LLM_CHAIN[0] if _LLM_CHAIN else None
 
 
 @dataclass(frozen=True)
 class Settings:
     app_name: str = os.getenv("APP_NAME", "Margin")
-    app_version: str = "0.4.6"
+    app_version: str = "0.5.0"
     app_env: str = os.getenv("APP_ENV", "development")
     api_prefix: str = os.getenv("API_PREFIX", "/api/v1")
     data_dir: Path = _env_path("DATA_DIR", "./data")

@@ -18,6 +18,10 @@ mermaid.initialize({
     lineColor: '#5A625C',
     secondaryColor: '#EEF1EC',
     tertiaryColor: '#F7F8F5',
+    xyChart: {
+      backgroundColor: '#FCFCFB',
+      plotColorPalette: '#245A62,#923F45,#5149A7,#875501,#2866A8,#B74C18,#50662C,#6B5265',
+    },
   },
 })
 
@@ -29,7 +33,7 @@ async function render(): Promise<void> {
   try {
     const id = `mermaid-${Math.random().toString(36).slice(2, 9)}`
     const { svg } = await mermaid.render(id, props.code)
-    host.value.innerHTML = svg
+    if (host.value) host.value.innerHTML = svg
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause)
   }
@@ -42,7 +46,7 @@ watch(() => props.code, render)
 <template>
   <div class="mermaid-block">
     <div v-if="error" class="mermaid-error">{{ error }}</div>
-    <div v-else ref="host" class="mermaid-host"></div>
+    <div v-show="!error" ref="host" class="mermaid-host"></div>
   </div>
 </template>
 

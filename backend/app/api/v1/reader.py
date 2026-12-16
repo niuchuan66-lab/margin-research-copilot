@@ -222,13 +222,24 @@ def rebuild_references(paper_id: str) -> dict:
 
     prune_unsupported_references(parsed)
     recover_references(parsed)
+    from app.services.reference_repair import repair_scanned_references
+
+    repair_scanned_references(Path(paper.metadata.get("file_path", "")), parsed)
     recover_metadata(parsed, paper.filename)
-    parsed.metadata["references_version"] = "0.4"
+    parsed.metadata["references_version"] = "0.5"
+    ensure_not_parsing(paper_id)
+    if _paper(paper_id).updated_at != paper.updated_at:
+        raise HTTPException(409, "论文已更新，请重新核查条目")
     updated = paper_store.update(
         paper_id, blocks=parsed.blocks, references=parsed.references, metadata=parsed.metadata
     )
     index_paper(updated)
-    return {"count": len(parsed.references), "method": parsed.metadata.get("reference_extraction")}
+    return {
+        "count": len(parsed.references),
+        "method": parsed.metadata.get("reference_extraction"),
+        "gaps": parsed.metadata.get("reference_gaps", []),
+        "repairs": parsed.metadata.get("reference_repairs", []),
+    }
 
 
 @router.post("/{paper_id}/structure")

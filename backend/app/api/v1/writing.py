@@ -48,11 +48,7 @@ def chart_export(payload: ChartRequest, format: str = "png"):
     if format not in {"png", "svg", "pdf"}:
         raise HTTPException(400, "不支持的导出格式")
     try:
-        result = csv_to_chart(
-            payload.csv,
-            payload.title,
-            "line" if payload.chart_type == "radar3d" else payload.chart_type,
-        )
+        result = csv_to_chart(payload.csv, payload.title, payload.chart_type, preview=False)
         raw = render_chart(result, payload.title, payload.chart_type, format)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc

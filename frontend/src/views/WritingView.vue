@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
+import { readCsv, selectColumns, validNumber } from '@/lib/csv'
 import ChartPreview from '@/components/ChartPreview.vue'
 import CitationChip from '@/components/CitationChip.vue'
 import MermaidBlock from '@/components/MermaidBlock.vue'
@@ -80,26 +81,101 @@ async function generateFigure(): Promise<void> {
   }
 }
 
-async function generateChart(): Promise<void> {
-  if (!csvText.value.trim()) {
-    failure.value = '先粘贴 CSV 数据。'
-    return
+const table = computed(() => readCsv(csvText.value))
+const xIndex = ref(0)
+const metrics = ref<number[]>([])
+const csvError = ref('')
+const sourceFile = ref('')
+const dragging = ref(false)
+const fileInput = ref<HTMLInputElement>()
+const scriptKind = ref('py')
+const scriptNames: Record<string, string> = { py: 'Matplotlib', tex: 'TikZ / PGFPlots', mmd: 'Mermaid' }
+const scriptCode = computed(() => chart.value?.scripts?.[scriptKind.value] ?? '')
+let generation = 0
+let fileRead = 0
+watch(table, t => {
+  const category = t.columns.findIndex((_, i) => !t.numeric.includes(i))
+  xIndex.value = category >= 0 ? category : 0
+  metrics.value = t.numeric.filter(i => i !== xIndex.value)
+}, { immediate: true })
+watch(xIndex, x => { metrics.value = metrics.value.filter(i => i !== x) })
+watch([csvText, xIndex, metrics, chartTitle, chartType], () => {
+  generation++
+  chart.value = null
+  chartInput.value = null
+  chartLoading.value = false
+  csvError.value = ''
+})
+const issues = computed(() => {
+  const t = table.value
+  if (t.error) return t.error
+  const x = xIndex.value
+  const bad = t.rows.findIndex(r => !r[x] || r[x].length > 120)
+  if (bad !== -1) return '第 ' + (bad + 2) + ' 行类别为空或过长。'
+  for (const i of metrics.value) {
+    const row = t.rows.findIndex(r => !validNumber(r[i]))
+    if (row !== -1) return '第 ' + (row + 2) + ' 行「' + t.columns[i] + '」含空值、非数值或单位。'
   }
-  chartLoading.value = true
-  failure.value = ''
+  if (!metrics.value.length || metrics.value.length > 8) return '请选择 1 至 8 个数值指标。'
+  if (chartType.value.startsWith('radar')) {
+    if (metrics.value.length < 3) return '雷达图请选择至少 3 个指标。'
+    if (t.rows.length > 20) return '雷达图最多绘制 20 组，请先筛选数据。'
+    if (t.rows.some(r => metrics.value.some(i => Number(r[i].replaceAll(',', '')) < 0)))
+      return '雷达图不支持负值，请改用折线图或柱状图。'
+  }
+  return ''
+})
+async function readFile(file?: File) {
+  dragging.value = false
+  if (!file) return
+  const ticket = ++fileRead
   try {
-    chart.value = await api.chart(
-      csvText.value,
-      chartTitle.value || 'Figure',
-      chartType.value,
-    )
-    chartInput.value = { csv: csvText.value, title: chartTitle.value || 'Figure', kind: chartType.value }
-    showTable.value = false
-  } catch (error) {
-    failure.value = errorMessage(error)
-  } finally {
-    chartLoading.value = false
+    if (!/\.csv$/i.test(file.name)) throw new Error('请选择 .csv 文件。')
+    if (file.size > 800000) throw new Error('文件过大，请先筛选至 200 行、20 万字符以内。')
+    const bytes = await file.arrayBuffer()
+    if (ticket !== fileRead) return
+    let data: string
+    try { data = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+    catch { data = new TextDecoder('gb18030', { fatal: true }).decode(bytes) }
+    if (data.includes('\0')) throw new Error('请将文件另存为 UTF-8 CSV。')
+    csvText.value = data
+    sourceFile.value = file.name
+    chartTitle.value = file.name.replace(/\.csv$/i, '').slice(0, 120)
+    csvError.value = ''
+  } catch (err) {
+    if (ticket === fileRead) {
+      csvText.value = ''
+      sourceFile.value = ''
+      await Promise.resolve()
+      csvError.value = errorMessage(err)
+    }
   }
+  finally { if (fileInput.value) fileInput.value.value = '' }
+}
+function example() {
+  fileRead++
+  sourceFile.value = ''
+  csvText.value = SAMPLE_CSV
+  chartTitle.value = 'Model quality'
+  csvError.value = ''
+}
+async function generateChart() {
+  if (issues.value || chartLoading.value) return
+  const ticket = ++generation
+  const input = { csv: selectColumns(table.value, [xIndex.value, ...metrics.value]),
+    title: chartTitle.value.trim() || 'Figure', kind: chartType.value }
+  chartLoading.value = true
+  csvError.value = ''
+  try {
+    const result = await api.chart(input.csv, input.title, input.kind)
+    if (ticket !== generation) return
+    chart.value = result
+    scriptKind.value = 'py'
+    chartInput.value = input
+    showTable.value = false
+  } catch (err) {
+    if (ticket === generation) csvError.value = errorMessage(err)
+  } finally { if (ticket === generation) chartLoading.value = false }
 }
 
 function saveFile(blob: Blob, filename: string): void {
@@ -109,6 +185,10 @@ function saveFile(blob: Blob, filename: string): void {
   link.download = filename
   link.click()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function downloadChartSource() {
+  saveFile(new Blob([scriptCode.value], { type: 'text/plain;charset=utf-8' }), 'figure.' + scriptKind.value)
 }
 
 function downloadCode(): void {
@@ -123,14 +203,14 @@ async function exportChart(format: string): Promise<void> {
   try {
     const input = chartInput.value
     saveFile(await api.exportChart(input.csv, input.title, input.kind, format), `figure.${format}`)
-  } catch (error) { failure.value = errorMessage(error) }
+  } catch (error) { csvError.value = errorMessage(error) }
   finally { exporting.value = false }
 }
 
 function openCitation(citation: Citation): void {
   void router.push({
     path: `/reader/${citation.paper_id}`,
-    query: { page: String(citation.page) },
+    query: { page: String(citation.page), block: citation.block_id },
   })
 }
 </script>
@@ -234,22 +314,62 @@ function openCitation(citation: Citation): void {
         <div class="panel">
           <div class="panel-head">
             <span class="panel-title">CSV 出图</span>
-            <span class="mono faint">单轴 · 可查表</span>
+            <span class="mono muted">预览 · 制图 · 源码</span>
           </div>
           <div class="panel-body stack">
-            <input v-model="chartTitle" class="input" placeholder="图标题" />
+            <button class="csv-drop" type="button" :class="{ over: dragging }"
+              @click="fileInput?.click()" @dragover.prevent="dragging = true"
+              @dragleave="dragging = false" @drop.prevent="readFile($event.dataTransfer?.files[0])">
+              <strong>{{ sourceFile || '选择或拖入 CSV 文件' }}</strong>
+              <span>UTF-8 / GB18030 · 最多 200 行 · 仅提交选中的列</span>
+            </button>
+            <input hidden ref="fileInput" type="file" accept=".csv,text/csv" aria-label="上传 CSV"
+              @change="readFile(fileInput?.files?.[0])" />
+            <details class="raw-csv">
+              <summary>粘贴或编辑原始数据</summary>
+              <textarea v-model="csvText" class="textarea code-textarea" rows="6" aria-label="CSV 原始数据"
+                @input="sourceFile = ''; fileRead++"></textarea>
+            </details>
+            <template v-if="!table.error">
+              <div class="row"><strong>{{ table.rows.length }} 行 · {{ table.columns.length }} 列</strong>
+                <span class="muted">预览前 {{ Math.min(4,table.rows.length) }} 行</span>
+              </div>
+              <div class="table-wrap panel">
+                <table class="table" aria-label="数据预览">
+                  <thead><tr><th v-for="c in table.columns" :key="c">{{ c }}</th></tr></thead>
+                  <tbody><tr v-for="(row, i) in table.rows.slice(0,4)" :key="i">
+                    <td v-for="(value, j) in row" :key="j">{{ value || '（空）' }}</td>
+                  </tr></tbody>
+                </table>
+              </div>
+              <label>横轴 / 类别
+                <select v-model="xIndex" class="select" aria-label="横轴 / 类别">
+                  <option v-for="(col,i) in table.columns" :key="i" :value="i">{{ col }}</option>
+                </select>
+              </label>
+              <fieldset class="metric-list"><legend>纵轴 / 指标</legend>
+                <template v-for="(col,i) in table.columns" :key="i">
+                  <label v-if="i !== xIndex">
+                    <input type="checkbox" v-model="metrics" :value="i" />{{ col }}
+                    <span v-if="!table.numeric.includes(i)">（含非数值）</span>
+                  </label>
+                </template>
+              </fieldset>
+            </template>
+            <p class="muted">生成图注时，模型可收到图标题、指标概况和首末行。请勿提交敏感数据。</p>
+            <input v-model="chartTitle" class="input" aria-label="图标题" placeholder="图标题" maxlength="180" />
             <select v-model="chartType" class="select" aria-label="图表类型">
               <option value="line">折线图</option>
               <option value="bar">柱状图</option>
               <option value="radar">雷达图</option>
               <option value="radar3d">三维雷达图</option>
             </select>
-            <textarea v-model="csvText" class="textarea code-textarea" rows="7"></textarea>
+            <p v-if="issues || csvError" role="alert" class="error-line">{{ csvError || issues }}</p>
             <div class="row">
-              <button class="btn" type="button" :disabled="chartLoading" @click="generateChart">
+              <button class="btn" type="button" :disabled="chartLoading || !!issues" @click="generateChart">
                 {{ chartLoading ? '生成中…' : '生成图表' }}
               </button>
-              <button class="btn btn-ghost btn-small" type="button" @click="csvText = SAMPLE_CSV">
+              <button class="btn btn-ghost btn-small" type="button" @click="example">
                 载入示例
               </button>
             </div>
@@ -261,7 +381,20 @@ function openCitation(citation: Citation): void {
               <div class="row">
                 <button v-for="format in ['png', 'svg', 'pdf']" :key="format" class="btn btn-ghost btn-small" :disabled="exporting" @click="exportChart(format)">导出 {{ format.toUpperCase() }}</button>
               </div>
-              <p class="faint">PNG 为 300 DPI；导出时各指标使用独立纵轴，雷达图按列归一化。图表最多使用前 200 行。</p>
+              <p class="muted">PNG 为 300 DPI。折线和柱状图导出时分指标展示，雷达图按列最大绝对值归一化。</p>
+              <div v-if="scriptCode" class="source-panel stack">
+                <strong>复现图表</strong>
+                <div class="row">
+                  <select class="select" v-model="scriptKind" aria-label="绘图脚本格式">
+                    <option v-for="(_, ext) in chart.scripts" :key="ext" :value="ext">{{ scriptNames[ext] }}</option>
+                  </select>
+                  <button type="button" class="btn btn-small" @click="downloadChartSource">下载 .{{ scriptKind }}</button>
+                </div>
+                <details><summary>查看源码</summary><pre class="code-block">{{ scriptCode }}</pre></details>
+                <MermaidBlock v-if="scriptKind === 'mmd'" :code="scriptCode" />
+                <span class="muted" v-if="scriptKind === 'tex'">使用 XeLaTeX 编译，需安装 ctex 与 PGFPlots。</span>
+                <span class="muted" v-else-if="scriptKind === 'py'">脚本内嵌所选数据，需 Python 3.11+ 和 Matplotlib。中文标签需本地中文字体。</span>
+              </div>
               <button class="btn btn-ghost btn-small" type="button" @click="showTable = !showTable">
                 {{ showTable ? '隐藏数据表' : '查看数据表' }}
               </button>
@@ -290,6 +423,20 @@ function openCitation(citation: Citation): void {
 </template>
 
 <style scoped>
+.csv-drop, .source-panel, .metric-list {
+  min-width: 0; padding: 14px; border: 1px solid var(--rule); background: var(--paper); font-size: 13px;
+}
+.csv-drop { display: grid; gap: 6px; border-style: dashed; padding: 22px; overflow-wrap: anywhere; }
+.csv-drop span, .metric-list span { color: var(--ink-2); font-size: 12px; }
+.csv-drop:hover, .csv-drop.over { background: var(--paper-2); border-color: var(--petrol); }
+.metric-list { display: flex; flex-wrap: wrap; gap: 10px; }
+.metric-list label { display: flex; align-items: center; gap: 4px; overflow-wrap: anywhere; }
+.source-panel select { width: auto; flex: 1; }
+.source-panel pre { max-height: 300px; overflow: auto; overflow-wrap: anywhere; }
+.table-wrap { max-width: 100%; }
+.table th { color: var(--ink-2); font-size: 12px; }
+summary { cursor: pointer; color: var(--petrol); font-size: 13px; }
+
 .error-line {
   margin-bottom: 12px;
   color: var(--oxblood);

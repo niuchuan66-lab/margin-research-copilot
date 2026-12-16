@@ -166,6 +166,7 @@ export const useChatStore = defineStore('chat', () => {
       if (controller === activeController) controller = null
       assistant.pending = false
       streaming.value = false
+      window.dispatchEvent(new Event("margin:health"))
     }
   }
 

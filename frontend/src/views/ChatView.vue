@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import AgentTrace from '@/components/AgentTrace.vue'
 import CitationChip from '@/components/CitationChip.vue'
@@ -13,11 +13,22 @@ import type { Citation } from '@/types'
 const papers = usePapersStore()
 const chat = useChatStore()
 const router = useRouter()
+const route = useRoute()
 const draft = ref('')
 
 const selectedCount = computed(() => chat.selectedPaperIds.length)
 
 onMounted(async () => {
+  const target = route.query.returnTo
+  if (typeof target === 'string') {
+    await nextTick()
+    requestAnimationFrame(() => {
+      const item = document.getElementById(target)
+      if (!item?.classList.contains('citation')) return
+      item.focus({ preventScroll: true })
+      item.scrollIntoView({ block: 'center' })
+    })
+  }
   await papers.fetchPapers()
   if (chat.selectedPaperIds.length === 0) {
     chat.setSelectedPapers(papers.readyPapers.map((paper) => paper.id))
@@ -30,10 +41,10 @@ function send(): void {
   void chat.ask(text)
 }
 
-function openCitation(citation: Citation): void {
+function openCitation(citation: Citation, returnTo: string): void {
   void router.push({
     path: `/reader/${citation.paper_id}`,
-    query: { page: String(citation.page) },
+    query: { page: String(citation.page), block: citation.block_id, from: "chat", returnTo },
   })
 }
 </script>
@@ -108,10 +119,11 @@ function openCitation(citation: Citation): void {
             </p>
             <div v-if="message.citations.length" class="citation-list">
               <CitationChip
-                v-for="citation in message.citations"
+                v-for="(citation, index) in message.citations"
+                :id="'cite-' + message.id + '-' + index"
                 :key="`${citation.paper_id}-${citation.block_id}`"
                 :citation="citation"
-                @select="openCitation"
+                @select="openCitation(citation, 'cite-' + message.id + '-' + index)"
               />
             </div>
             <div v-if="message.artifacts.length" class="artifact-list">

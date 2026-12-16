@@ -143,6 +143,8 @@ class DedupActionResponse(BaseModel):
 
 class VersionChange(BaseModel):
     kind: Literal["added", "removed", "modified"]
+    new_block_id: str | None = None
+    old_block_id: str | None = None
     new_page: int | None = None
     new_bbox: list[float] | None = None
     old_page: int | None = None
@@ -327,6 +329,7 @@ class ChartRequest(BaseModel):
 
 
 class ChartResponse(BaseModel):
+    scripts: dict[str, str] = Field(default_factory=dict)
     option: dict[str, Any]
     caption: str
     columns: list[str] = Field(default_factory=list)
@@ -345,6 +348,8 @@ class HealthResponse(BaseModel):
     llm_latency_ms: float | None = None
     memory_rss_mb: float | None = None
     llm_status: str = "unknown"
+    llm_reason: str | None = None
+    llm_model: str | None = None
     storage_persistent: bool = False
     build_sha: str = "unknown"
 

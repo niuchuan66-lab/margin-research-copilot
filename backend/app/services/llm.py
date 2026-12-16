@@ -76,15 +76,39 @@ def _success(provider: LLMProvider, latency_ms: float) -> None:
         state="ready",
         provider=provider.name,
         model=provider.model,
+        reason=None,
         latency_ms=round(latency_ms, 1),
         checked_at=time.monotonic(),
     )
 
 
+def _reason(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return {
+            400: "model_request",
+            401: "auth",
+            403: "auth",
+            404: "model_request",
+            429: "rate_limit",
+        }.get(exc.response.status_code, "upstream")
+    if isinstance(exc, (httpx.TimeoutException, TimeoutError)):
+        return "timeout"
+    if isinstance(exc, httpx.TransportError):
+        return "transport"
+    return "upstream"
+
+
 def _failure(provider: LLMProvider, exc: Exception) -> None:
     key = (provider.base_url, provider.model)
     failures = _circuits.get(key, (0, 0))[0] + 1
-    _circuits[key] = (failures, time.monotonic() + 30 if failures >= 3 else 0)
+    reason = _reason(exc)
+    # Do not repeatedly hit a retired model or an exhausted endpoint.
+    cooldown = (
+        120
+        if reason in {"auth", "model_request"}
+        else (30 if failures >= 3 or reason == "rate_limit" else 0)
+    )
+    _circuits[key] = (failures, time.monotonic() + cooldown)
     # Exception text can contain upstream URLs or payloads. Keep logs bounded.
     logger.warning("LLM provider %s failed (%s)", provider.name, type(exc).__name__)
 
@@ -92,7 +116,12 @@ def _failure(provider: LLMProvider, exc: Exception) -> None:
 def _unavailable(reason: str) -> None:
     _last_call.set(CallInfo(reason=reason))
     _availability.update(
-        state="unavailable", provider=None, latency_ms=None, checked_at=time.monotonic()
+        state="unavailable",
+        provider=None,
+        model=None,
+        reason=reason,
+        latency_ms=None,
+        checked_at=time.monotonic(),
     )
 
 
@@ -134,6 +163,7 @@ async def chat(
     if not providers:
         return None
     total = max(0.01, timeout or getattr(settings, "llm_total_timeout", 30.0))
+    reason = "timeout"
     deadline = time.monotonic() + total
     try:
         client, semaphore = _client()
@@ -162,10 +192,11 @@ async def chat(
                     _success(provider, (time.monotonic() - started) * 1000)
                     return content
                 except Exception as exc:
+                    reason = _reason(exc)
                     _failure(provider, exc)
     except TimeoutError:
         pass
-    _unavailable("providers_unavailable")
+    _unavailable(reason)
     return None
 
 
@@ -177,6 +208,7 @@ async def stream_chat(
     if not providers:
         return
     total = max(0.01, getattr(settings, "llm_total_timeout", 30.0))
+    reason = "timeout"
     deadline = time.monotonic() + total
     try:
         client, semaphore = _client()
@@ -233,6 +265,7 @@ async def stream_chat(
                                 raise ValueError("incomplete completion")
                     return
                 except Exception as exc:
+                    reason = _reason(exc)
                     _failure(provider, exc)
                     if delivered:
                         info = last_call()
@@ -242,7 +275,7 @@ async def stream_chat(
     except TimeoutError as exc:
         if delivered:
             raise StreamInterrupted("回答生成超时，请重试。") from exc
-    _unavailable("providers_unavailable")
+    _unavailable(reason)
 
 
 def probe(timeout: float = 8.0) -> tuple[str | None, float | None]:
@@ -257,12 +290,14 @@ def probe(timeout: float = 8.0) -> tuple[str | None, float | None]:
     except (ImportError, ValueError, httpx.HTTPError):
         _unavailable("transport_unavailable")
         return None, None
+    reason = "timeout"
+    providers = [p for p in settings.llm_chain if _available(p)] or settings.llm_chain
     with client:
-        for i, provider in enumerate(settings.llm_chain):
+        for i, provider in enumerate(providers):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            budget = remaining / (len(settings.llm_chain) - i)
+            budget = remaining / (len(providers) - i)
             started = time.monotonic()
             try:
                 response = client.post(
@@ -272,15 +307,19 @@ def probe(timeout: float = 8.0) -> tuple[str | None, float | None]:
                         provider.model,
                         [{"role": "user", "content": "ping"}],
                         0,
-                        1,
+                        8,
                         provider=provider,
                     ),
                     timeout=httpx.Timeout(budget, connect=min(2, budget)),
                 )
                 response.raise_for_status()
+                content = response.json()["choices"][0]["message"]["content"]
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("empty probe")
                 _success(provider, (time.monotonic() - started) * 1000)
                 return provider.name, _availability["latency_ms"]
-            except Exception:
-                continue
-    _unavailable("probe_failed")
+            except Exception as exc:
+                reason = _reason(exc)
+                _failure(provider, exc)
+    _unavailable(reason)
     return None, None
