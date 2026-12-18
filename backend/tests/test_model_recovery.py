@@ -8,6 +8,33 @@ from app.services import llm, qa
 from app.services.indexing import Chunk
 
 
+def test_first_probe_on_a_new_host_and_cache_expiry(monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    now = 8.0
+    calls = []
+
+    def handler(request):
+        calls.append(request.url)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+    chain = runtime_chain({"LLM_PROVIDER": "modelscope", "MODELSCOPE_API_KEY": "test"})
+    client = httpx.Client
+    monkeypatch.setattr(llm, "settings", replace(llm.settings, llm_chain=chain))
+    monkeypatch.setattr(llm, "_availability", {"state": "unknown", "checked_at": 0.0})
+    monkeypatch.setattr(llm, "_circuits", {})
+    monkeypatch.setattr(llm, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(llm.httpx, "Client", lambda: client(transport=httpx.MockTransport(handler)))
+    assert llm.service_status()["state"] == "unknown" and not calls
+    assert llm.probe()[0] == chain[0].name
+    assert llm.service_status()["state"] == "ready"
+    now += 29
+    assert llm.probe()[0] == chain[0].name and len(calls) == 1
+    now += 1
+    assert llm.probe()[0] == chain[0].name and len(calls) == 2
+
+
 def test_same_host_fallbacks():
     env = {"LLM_PROVIDER": "modelscope", "MODELSCOPE_API_KEY": "test"}
     primary, backup = runtime_chain(env)

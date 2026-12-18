@@ -282,7 +282,11 @@ def probe(timeout: float = 8.0) -> tuple[str | None, float | None]:
     """Explicit deep probe, cached for 30s; normal health checks never spend tokens."""
     if not settings.llm_chain:
         return None, None
-    if time.monotonic() - _availability.get("checked_at", 0) < 30:
+    # A fresh host can have a monotonic clock below 30s before the first probe.
+    if (
+        _availability.get("state") in {"ready", "unavailable"}
+        and time.monotonic() - _availability.get("checked_at", 0) < 30
+    ):
         return _availability.get("provider"), _availability.get("latency_ms")
     deadline = time.monotonic() + timeout
     try:
