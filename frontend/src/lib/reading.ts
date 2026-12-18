@@ -4,6 +4,7 @@ export interface ReadingPosition {
   page: number
   id: string
   fraction: number
+  combined?: boolean
   source: 'pdf' | 'text' | 'navigation'
 }
 
@@ -12,6 +13,11 @@ export interface Span {
   page: number
   top: number
   height: number
+  left?: number
+  width?: number
+  from?: number
+  to?: number
+  combined?: boolean
 }
 
 export const guide = 0.34
@@ -27,15 +33,34 @@ export function targetScroll(el: HTMLElement, y: number, navigation: boolean) {
   return y * (1 - el.clientHeight / Math.max(1, el.scrollHeight))
 }
 
-export function positionAt(spans: Span[], y: number, source: ReadingPosition['source']) {
+export function containsFraction(span: Pick<Span, 'from' | 'to'>, value: number) {
+  return value >= (span.from ?? 0) && (span.to === undefined || span.to === 1 || value < span.to)
+}
+
+export function localFraction(span: Pick<Span, 'from' | 'to'>, value: number) {
+  const from = span.from ?? 0
+  return Math.min(1, Math.max(0, (value - from) / ((span.to ?? 1) - from)))
+}
+
+export function positionAt(
+  spans: Span[], y: number, source: ReadingPosition['source'], x?: number, hitOnly = false,
+) {
   let best: ReadingPosition | undefined
   let distance = Infinity
-  for (const { top, height, id, page } of spans) {
-    if (height <= 0) continue
-    const delta = Math.max(top - y, y - top - height, 0)
+  for (const { top, height, id, page, left, width, combined, from = 0, to = 1 } of spans) {
+    if (height <= 0 || to <= from) continue
+    const dy = Math.max(top - y, y - top - height, 0)
+    const dx = x == null || left == null || width == null
+      ? 0 : Math.max(left - x, x - left - width, 0)
+    if (hitOnly && (dy > 3 || dx > 3)) continue
+    // Within the same row, favor the column under the pointer.
+    const delta = dy + Math.min(dx, 80)
     if (delta < distance) {
       distance = delta
-      best = { id, page, source, fraction: Math.min(1, Math.max(0, (y - top) / height)) }
+      const ratio = Math.min(1, Math.max(0, (y - top) / height))
+      const fraction = Math.min(to < 1 ? to - Number.EPSILON : 1, from + ratio * (to - from))
+      best = { id, page, source, fraction }
+      if (combined) best.combined = true
     }
   }
   return best

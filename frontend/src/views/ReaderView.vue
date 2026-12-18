@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
+import type { PageLayout } from '@/lib/pdfAlignment'
 import type { ReadingPosition } from '@/lib/reading'
 import StatusTag from '@/components/StatusTag.vue'
 import AgentTrace from '@/components/AgentTrace.vue'
@@ -40,6 +41,10 @@ const outline = ref<OutlineItem[]>([])
 const references = ref<ReferenceItem[]>([])
 const page = ref(1)
 const linked = ref(true)
+const layout = shallowRef<PageLayout>(new Map())
+function updateLayout(number: number, next: PageLayout) {
+  if (number === page.value) layout.value = next
+}
 const position = ref<ReadingPosition | null>(null)
 function syncPosition(pos: ReadingPosition) {
   if (!linked.value || focusMode.value) return
@@ -47,7 +52,13 @@ function syncPosition(pos: ReadingPosition) {
   page.value = pos.page
   position.value = pos
 }
+function clearLink() {
+  position.value = null
+  highlight.value = null
+  anchorNotice.value = ''
+}
 function toggleLink() {
+  clearLink()
   linked.value = !linked.value
 }
 const numPages = ref(0)
@@ -136,6 +147,7 @@ function resetZoom(): void {
 }
 
 function toggleFocus(): void {
+  clearLink()
   focusMode.value = !focusMode.value
   if (focusMode.value) {
     assistantOpen.value = false
@@ -180,6 +192,7 @@ async function load(): Promise<void> {
   ++pageRequest
   pageFetch?.abort()
   pageCache.clear()
+  layout.value = new Map()
   pageFailure.value = ''
   pageBlocks.value = []
   paper.value = null
@@ -299,6 +312,7 @@ onBeforeUnmount(() => {
 })
 watch(() => [route.params.id, route.query.page, route.query.block], load)
 watch(() => page.value, () => {
+  layout.value = new Map()
   if (!loading.value) {
     pageBlocks.value = []
     void loadPageBlocks()
@@ -748,7 +762,7 @@ function trimmedChangeText(change: VersionChange): string {
           <div class="row">
             <button
               class="btn btn-ghost btn-small"
-              v-if="!focusMode" :aria-pressed="linked" :class="{ 'btn-active': linked }"
+              v-if="!focusMode" :aria-pressed="linked" title="开启后，可滚动或点击两侧段落互相定位。关闭会清除高亮。" :class="{ 'btn-active': linked }"
               @click="toggleLink"
             >{{ linked ? '段落联动已开' : '段落联动已关' }}</button>
             <button class="btn btn-ghost btn-small"
@@ -779,12 +793,14 @@ function trimmedChangeText(change: VersionChange): string {
               :highlight="highlight"
               :blocks="pageBlocks" :linked="linked && !focusMode" :position="position"
               @position="syncPosition"
+              @layout="updateLayout"
               @loaded="onLoaded"
             />
           </div>
           <BilingualPane
             :key="paperId + targetLanguage"
             :paper-id="paperId"
+            :layout="layout"
             :reference-labels="references.map(r => r.label ?? String(r.index ?? ''))"
             :page="page"
             :blocks="pageBlocks"

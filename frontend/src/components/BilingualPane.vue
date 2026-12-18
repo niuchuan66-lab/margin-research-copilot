@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
-import { readingLine, targetScroll, positionAt, useScrollLink, type ReadingPosition } from '@/lib/reading'
+import type { PageLayout } from '@/lib/pdfAlignment'
+import { containsFraction, localFraction, readingLine, targetScroll, positionAt, useScrollLink, type ReadingPosition } from '@/lib/reading'
 import type { Block, TranslatedBlock } from '@/types'
 import StructuredBlock from './StructuredBlock.vue'
 import { API_BASE } from '@/api/client'
@@ -13,6 +14,10 @@ interface TranslateResult {
 
 interface GroupBlock {
   id: string
+  combined?: boolean
+  hasTranslation?: boolean
+  from?: number
+  to?: number
   text: string
   translation: string | null
   status: string
@@ -44,6 +49,7 @@ interface HoverState {
 
 const props = defineProps<{
   paperId: string
+  layout: PageLayout
   linked: boolean
   position: ReadingPosition | null
   referenceLabels?: string[]
@@ -140,6 +146,20 @@ const groups = computed<Group[]>(() => {
   result.find(group => group.page === props.page)?.blocks.sort(
     (a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity),
   )
+  const current = result.find(group => group.page === props.page)
+  if (current) {
+    current.blocks = current.blocks.flatMap<GroupBlock>(block => {
+      const parts = props.layout.get(block.id)
+      if (!parts?.length) return [block]
+      if (parts.length === 1) return [{ ...block, text: parts[0].text }]
+      const rows: GroupBlock[] = parts.map(({ text, from, to }) => ({
+        ...block, text, from, to, translation: null, hasTranslation: !!block.translation,
+      }))
+      // A stored translation can cover multiple visual paragraphs.
+      if (block.translation) rows.push({ ...block, combined: true })
+      return rows
+    })
+  }
   result.sort((a, b) => a.page - b.page)
   return result
 })
@@ -179,6 +199,20 @@ function citationParts(text: string): CitationPart[] {
 // ---------- 页级 / 块级同步滚动 ----------
 
 const listRef = ref<HTMLDivElement | null>(null)
+function selectPassage(event: MouseEvent | KeyboardEvent, block: GroupBlock, page: number) {
+  if (!props.linked || (event.target as Element).closest('button, a')) return
+  if (event instanceof MouseEvent && window.getSelection()?.toString().trim()) return
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const from = block.from ?? 0
+  const to = block.to ?? 1
+  const ratio = event instanceof MouseEvent ? Math.max(0, Math.min(.999, (event.clientY - rect.top) / rect.height)) : 0.5
+  // Focus and click can queue a scroll from before this explicit selection.
+  if (listRef.value) scrollLink.move(listRef.value, listRef.value.scrollTop)
+  emit('position', { id: block.id, page, fraction: from + (to - from) * ratio,
+    source: 'text', combined: block.combined })
+}
+
+watch(() => props.linked, () => scrollLink.cancel(), { flush: 'sync' })
 watch(() => props.position, pos => {
   if (pos?.source === 'navigation') scrollLink.cancel()
 }, { flush: 'sync' })
@@ -189,6 +223,8 @@ const scrollLink = useScrollLink(() => {
   const spans = Array.from(el.querySelectorAll<HTMLElement>('[data-block]'), (item) => {
     const bounds = item.getBoundingClientRect()
     return { id: item.dataset.block!, page: Number(item.dataset.number),
+      from: Number(item.dataset.from ?? 0), to: Number(item.dataset.to ?? 1),
+      combined: item.hasAttribute('data-combined'),
       top: bounds.top, height: bounds.height }
   })
   const pos = positionAt(spans, y, 'text')
@@ -198,9 +234,10 @@ const scrollLink = useScrollLink(() => {
 function follow() {
   const el = listRef.value
   const pos = props.position
-  if (!el || pos?.source === 'text') return
+  if (!el || pos?.source === 'text' || (!props.linked && pos?.source !== 'navigation')) return
   const item = pos
-    ? el.querySelector<HTMLElement>('[data-block="' + CSS.escape(pos.id) + '"]')
+    ? Array.from(el.querySelectorAll<HTMLElement>('[data-block="' + CSS.escape(pos.id) + '"]'))
+        .find(b => containsFraction({ from: Number(b.dataset.from ?? 0), to: Number(b.dataset.to ?? 1) }, pos.fraction))
     : el.querySelector<HTMLElement>('[data-page="' + props.page + '"]')
   if (!item) {
     // The destination page may still be loading. Ignore pending scroll events
@@ -210,11 +247,15 @@ function follow() {
   }
   const bounds = item.getBoundingClientRect()
   const top = el.scrollTop + bounds.top - el.getBoundingClientRect().top
-  scrollLink.move(el, pos ? targetScroll(el, top + pos.fraction * bounds.height,
+  const fraction = pos ? localFraction({
+    from: Number(item.dataset.from ?? 0), to: Number(item.dataset.to ?? 1),
+  }, pos.fraction) : 0
+  scrollLink.move(el, pos ? targetScroll(el, top + fraction * bounds.height,
     pos.source === 'navigation') : top - 10)
 }
 
-watch([groups, () => props.position], follow, { flush: 'post' })
+watch(groups, follow, { flush: 'post' })
+watch(() => props.position, pos => { if (pos) follow() }, { flush: 'post' })
 onMounted(() => { void nextTick(follow) })
 onBeforeUnmount(() => { cancelHover(); keepHover() })
 
@@ -225,7 +266,7 @@ let hoverTimer: number | null = null
 let closeTimer: number | null = null
 
 function startHover(event: MouseEvent, block: GroupBlock): void {
-  if (block.translation) {
+  if (block.translation || block.hasTranslation) {
     return
   }
   hoverTimer = window.setTimeout(() => {
@@ -376,13 +417,20 @@ async function translateSelection(): Promise<void> {
           <h4 class="group-title">p.{{ group.page }}</h4>
           <div
             v-for="block in group.blocks"
-            :key="block.id"
+            :key="block.id + '-' + (block.combined ? 'translation' : block.from ?? 0)"
+            :data-combined="block.combined || undefined"
+            :data-from="block.from" :data-to="block.to"
+            :tabindex="linked ? 0 : undefined"
+            @click="selectPassage($event, block, group.page)"
+            @keydown.enter.self.prevent="selectPassage($event, block, group.page)"
             :data-block="block.id" :data-number="group.page"
-            :data-active="position?.id === block.id || undefined"
+            :data-active="(linked || position?.source === 'navigation') && position?.page === group.page &&
+              position.id === block.id && Boolean(position.combined) === Boolean(block.combined) && containsFraction(block, position.fraction) || undefined"
             :class="['bilingual-block', block.kind ? `kind-${block.kind}` : '']"
           >
             <span v-if="kindLabel(block.kind)" class="kind-tag">{{ kindLabel(block.kind) }}</span>
-            <p
+            <small v-if="block.combined" class="muted">以上各段合并译文</small>
+            <p v-else
               class="bilingual-source"
               @mouseenter="startHover($event, block)"
               @mouseleave="cancelHover"
@@ -487,6 +535,7 @@ async function translateSelection(): Promise<void> {
   min-height: 120px;
   padding: 10px 12px;
   overflow: auto;
+  overflow-anchor: none;
 }
 
 .bilingual-group + .bilingual-group {
@@ -506,7 +555,9 @@ async function translateSelection(): Promise<void> {
   border-bottom: 1px solid var(--rule-soft);
 }
 
-.bilingual-block[data-active] {
+.bilingual-block[tabindex]:hover { background: var(--paper-2); cursor: pointer; }
+.bilingual-block[tabindex]:focus-visible { outline-offset: -2px; }
+.bilingual-block[data-active], .bilingual-block[data-active]:hover {
   background: #f5ecd5;
   box-shadow: inset 3px 0 var(--highlight);
   padding-inline: 8px;
