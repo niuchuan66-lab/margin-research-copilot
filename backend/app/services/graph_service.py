@@ -5,13 +5,17 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
+from collections import OrderedDict
+from threading import Lock
 
 from app.models.schemas import GraphEdge, GraphNode, GraphResponse, Paper
 from app.services.dedup import normalize
 
 logger = logging.getLogger(__name__)
 
-_graphs: dict[str, GraphResponse] = {}
+_GRAPH_LIMIT = 32
+_graphs: OrderedDict[str, GraphResponse] = OrderedDict()
+_graph_lock = Lock()
 
 
 def build_citation_graph(papers: list[Paper]) -> GraphResponse:
@@ -53,6 +57,7 @@ def build_citation_graph(papers: list[Paper]) -> GraphResponse:
 
     # Keep only external works cited by two or more library papers; one-off
     # bibliography entries would otherwise dominate the canvas.
+    stub_edges = _dedupe_edges(stub_edges)
     stub_counts: dict[str, int] = {}
     for edge in stub_edges:
         stub_counts[edge.target] = stub_counts.get(edge.target, 0) + 1
@@ -78,7 +83,8 @@ def build_citation_graph(papers: list[Paper]) -> GraphResponse:
     )
     cornerstone_count = max(1, len(ranked) // 5) if ranked else 0
     for node in ranked[:cornerstone_count]:
-        node.is_cornerstone = node.citations > 0 or node.centrality > 0
+        # Teleportation gives even an isolated node non-zero PageRank.
+        node.is_cornerstone = node.citations > 0
 
     cornerstone_titles = [node.title for node in ranked[:3] if node.is_cornerstone]
     summary = f"共 {len(nodes)} 个节点、{len(edges)} 条引用边；算法：{algorithm}。"
@@ -94,12 +100,19 @@ def build_citation_graph(papers: list[Paper]) -> GraphResponse:
         algorithm=algorithm,
         summary=summary,
     )
-    _graphs[graph.graph_id] = graph
+    with _graph_lock:
+        _graphs[graph.graph_id] = graph
+        if len(_graphs) > _GRAPH_LIMIT:
+            _graphs.popitem(last=False)
     return graph
 
 
 def get_graph(graph_id: str) -> GraphResponse | None:
-    return _graphs.get(graph_id)
+    with _graph_lock:
+        graph = _graphs.get(graph_id)
+        if graph is not None:
+            _graphs.move_to_end(graph_id)
+        return graph
 
 
 def _match_reference(reference, papers: list[Paper], title_to_id: dict[str, str]) -> str | None:

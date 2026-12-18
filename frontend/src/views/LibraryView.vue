@@ -4,6 +4,7 @@ import { RouterLink, useRouter } from 'vue-router'
 
 import StatusTag from '@/components/StatusTag.vue'
 import UploadDropzone from '@/components/UploadDropzone.vue'
+import { matchesPaper } from '@/lib/scope'
 import { errorMessage, formatDate } from '@/lib/format'
 import { usePapersStore } from '@/stores/papers'
 
@@ -14,6 +15,18 @@ const uploadBatch = ref<{ name: string; state: string; error?: string }[]>([])
 const resolvingDedup = ref(false)
 const notice = ref('')
 const failure = ref('')
+
+const query = ref('')
+const filter = ref('')
+const checked = ref<string[]>([])
+const visible = computed(() => store.papers.filter(p =>
+  (!filter.value || filter.value === p.status) && matchesPaper(p, query.value)))
+const readable = computed(() => visible.value.filter(p => p.status === 'ready').map(p => p.id))
+const selection = computed(() => store.readyPapers.filter(p => checked.value.includes(p.id)).map(p => p.id))
+function useSelection(path: string) {
+  store.scope = selection.value
+  void router.push(path)
+}
 
 const dedup = computed(() => store.lastDedup)
 const dedupTitle = computed(() => dedup.value?.candidates[0]?.title ?? '已有论文')
@@ -126,8 +139,8 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
       </li>
     </ul>
 
-    <p v-if="notice" class="notice-line">{{ notice }}</p>
-    <p v-if="failure" class="error-line">{{ failure }}</p>
+    <p role="status" v-if="notice" class="notice-line">{{ notice }}</p>
+    <p role="alert" v-if="failure" class="error-line">{{ failure }}</p>
 
     <div v-if="dedup?.is_duplicate" class="dedup">
       <div>
@@ -164,24 +177,52 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
       </div>
     </div>
 
-    <div v-if="store.loading" class="empty">正在读取书架…</div>
-    <p v-else-if="!store.papers.length" class="empty-hint">
+    <div v-if="store.error" class="row error-line" role="alert">
+      <span>书架更新失败，{{ store.error }}{{ store.papers.length ? '。当前显示上次结果。' : '' }}</span>
+      <button class="btn btn-small" :disabled="store.loading" @click="store.fetchPapers()">重新加载</button>
+    </div>
+    <div v-if="store.papers.length" class="shelf-tools row">
+      <input type="search" v-model="query" class="input" aria-label="搜索书架" placeholder="搜索标题、文件名、版本或解析器" />
+      <select v-model="filter" class="select" aria-label="筛选解析状态">
+        <option value="">全部状态</option>
+        <option value="ready">可阅读</option>
+        <option value="parsing">解析中</option>
+        <option value="uploaded">待解析</option>
+        <option value="failed">解析失败</option>
+      </select>
+      <span class="muted" role="status">匹配 {{ visible.length }} 篇</span>
+      <button class="btn btn-ghost btn-small" :disabled="!readable.length" @click="checked = [...new Set([...selection, ...readable])]">选中匹配的可读论文</button>
+    </div>
+    <div v-if="selection.length" class="batch row">
+      <strong>已选 {{ selection.length }} 篇</strong>
+      <button class="btn btn-small" @click="useSelection('/chat')">对比问答</button>
+      <button class="btn btn-small btn-ghost" @click="useSelection('/graph')">引用图谱</button>
+      <button class="btn btn-small btn-ghost" @click="useSelection('/writing')">生成大纲</button>
+      <button class="btn btn-small btn-ghost" @click="checked = []">清空选择</button>
+    </div>
+    <div v-if="store.loading && !store.papers.length" class="empty" role="status">正在读取书架…</div>
+    <p v-else-if="!store.papers.length && !store.error" class="empty-hint">
       书架是空的。解析、问答、图谱都会从这一篇 PDF 开始。
     </p>
-    <div v-else class="table-wrap panel">
+    <div v-else-if="store.papers.length && !visible.length" class="empty">
+      <p>没有符合条件的论文。<button class="btn btn-small btn-ghost" @click="filter = ''; query = ''">重置筛选</button></p>
+    </div>
+    <div v-else-if="visible.length" class="table-wrap panel">
       <table class="table">
         <thead>
           <tr>
+            <th>选择</th>
             <th>论文</th>
             <th>状态</th>
             <th>页数</th>
             <th>解析器</th>
             <th>加入时间</th>
-            <th></th>
+            <th>操作</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="paper in store.papers" :key="paper.id">
+          <tr v-for="paper in visible" :key="paper.id" :class="{ chosen: selection.includes(paper.id) }">
+            <td><input type="checkbox" :aria-label="'选择 ' + paper.filename" v-model="checked" :value="paper.id" :disabled="paper.status !== 'ready'" /></td>
             <td>
               <div class="paper-title">{{ paper.title ?? paper.filename }}</div>
               <div class="mono faint">{{ paper.filename }}</div>
@@ -200,21 +241,22 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
                     {{ store.jobFor(paper.id)?.stage }} ·
                     {{ store.jobFor(paper.id)?.percent }}%
                   </div>
-                  <div class="progress">
+                  <div class="progress" role="progressbar" aria-label="解析进度" :aria-valuenow="store.jobFor(paper.id)?.percent">
                     <span :style="{ width: `${store.jobFor(paper.id)?.percent ?? 0}%` }"></span>
                   </div>
                   <div class="faint job-message">{{ store.jobFor(paper.id)?.message }}</div>
                 </div>
               </div>
             </td>
-            <td class="mono">{{ paper.pages || '—' }}</td>
-            <td class="mono">{{ paper.parse_engine ?? '—' }}</td>
-            <td class="mono">{{ formatDate(paper.created_at) }}</td>
+            <td class="mono" data-label="页数">{{ paper.pages || '—' }}</td>
+            <td class="mono" data-label="解析">{{ paper.parse_engine ?? '—' }}</td>
+            <td class="mono" data-label="加入">{{ formatDate(paper.created_at) }}</td>
             <td>
               <button
                 v-if="paper.status === 'ready'"
                 class="btn btn-small"
                 type="button"
+                :aria-label="'阅读 ' + paper.filename"
                 @click="openPaper(paper.id)"
               >
                 阅读
@@ -237,6 +279,13 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
 </template>
 
 <style scoped>
+.shelf-tools, .batch { margin-top: 16px; flex-wrap: wrap; font-size: 13px; }
+.shelf-tools .input { flex: 1 1 260px; }
+.shelf-tools select { width: auto; }
+.batch { background: var(--paper-2); padding: 10px 14px; border-left: 3px solid var(--petrol); }
+.chosen { background: #edf5f2; }
+input[type=checkbox] { width: 17px; height: 17px; cursor: pointer; accent-color: var(--petrol); }
+
 .upload-list { margin: 12px 0; padding: 0; list-style: none; font-size: 12px; }
 .upload-list li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; }
 .parse-warning { max-width: 260px; color: var(--oxblood); font-size: 12px; }
@@ -301,12 +350,14 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
 
 .status-cell {
   display: flex;
+  align-items: flex-start;
   flex-direction: column;
   gap: 6px;
   min-width: 150px;
 }
 
 .job {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -334,5 +385,37 @@ async function handleDedup(action: 'replace' | 'keep'): Promise<void> {
 .job-message {
   font-size: 11px;
   line-height: 1.4;
+}
+@media (min-width: 1151px) {
+  .table td:nth-child(2) { max-width: 450px; overflow-wrap: anywhere; }
+  .table td[data-label] { white-space: nowrap; }
+  .status-cell { min-width: 78px; }
+}
+@media (max-width: 1150px) {
+  .table, tbody { display: block; }
+  thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .table tr {
+    display: grid;
+    grid-template-columns: 26px minmax(0,1fr) auto;
+    gap: 7px 8px;
+    align-items: center;
+    padding: 13px 10px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .table td { border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+  td:nth-child(1) { grid-column: 1; grid-row: 1; }
+  td:nth-child(2) { grid-column: 2 / 4; grid-row: 1; }
+  td:nth-child(3) { grid-column: 2; grid-row: 2; }
+  td:nth-child(7) { grid-column: 3; grid-row: 2; }
+  td[data-label] { grid-column: 2 / 4; color: var(--ink-2); }
+  td[data-label]::before { content: attr(data-label) "  "; font-family: var(--font-sans); }
+  .status-cell { align-items: flex-start; min-width: 0; }
+  .paper-title { font-size: 16px; line-height: 1.35; margin-bottom: 4px; }
+  .dedup, .upload-list li { flex-wrap: wrap; }
+}
+@media (max-width: 680px) {
+  .shelf-tools .input { flex-basis: 100%; }
+  .shelf-tools { gap: 8px; }
+  .shelf-tools button { margin-left: auto; flex-shrink: 0; }
 }
 </style>

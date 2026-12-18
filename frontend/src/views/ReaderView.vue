@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import type { ReadingPosition } from '@/lib/reading'
+import StatusTag from '@/components/StatusTag.vue'
 import AgentTrace from '@/components/AgentTrace.vue'
 import BilingualPane from '@/components/BilingualPane.vue'
 import CitationChip from '@/components/CitationChip.vue'
@@ -105,6 +106,18 @@ const diffError = ref('')
 const zoom = ref(1)
 const focusMode = ref(false)
 const assistantOpen = ref(false)
+const assistantButton = ref<HTMLButtonElement>()
+const dialog = ref<HTMLDialogElement>()
+watch(assistantOpen, async open => {
+  if (!open) dialog.value?.close()
+  await nextTick()
+  if (open && assistantOpen.value) {
+    dialog.value?.showModal()
+    dialog.value?.querySelector('textarea')?.focus()
+  } else if (!open) {
+    assistantButton.value?.focus({ preventScroll: true })
+  }
+})
 
 const ZOOM_MIN = 0.5
 const ZOOM_MAX = 4
@@ -150,11 +163,29 @@ const groupedChanges = computed(() => {
 const paperId = computed(() => String(route.params.id ?? ''))
 const pageBlocks = ref<Block[]>([])
 let pageRequest = 0
+let pageFetch: AbortController | undefined
+const pageCache = new Map<number, Block[]>()
+const pageFailure = ref('')
+const jumpInput = ref<HTMLInputElement>()
+function jumpPage() {
+  const input = jumpInput.value
+  if (!input) return
+  if (input.reportValidity()) goTo(input.valueAsNumber)
+  input.value = String(page.value)
+}
 
 async function load(): Promise<void> {
   const request = ++documentRequest
+  assistantOpen.value = false
   ++pageRequest
+  pageFetch?.abort()
+  pageCache.clear()
+  pageFailure.value = ''
   pageBlocks.value = []
+  paper.value = null
+  outline.value = []
+  references.value = []
+  loading.value = false
   anchorNotice.value = ''
   repairMessage.value = ''
   numPages.value = 0
@@ -214,9 +245,11 @@ async function loadVersions(): Promise<void> {
     return
   }
   try {
-    versions.value = await api.paperVersions(paperId.value)
+    const id = paperId.value
+    const result = await api.paperVersions(id)
+    if (id === paperId.value) versions.value = result
   } catch {
-    versions.value = []
+    // Version lookup is optional and must not reset a newer document.
   }
 }
 
@@ -226,19 +259,28 @@ async function loadPageBlocks(): Promise<void> {
     return
   }
   const request = ++pageRequest
+  pageFetch?.abort()
+  pageFetch = new AbortController()
+  const { signal } = pageFetch
+  const current = page.value
+  const id = paperId.value
+  pageFailure.value = ''
+  const cachedText = api.translatedPage(id, current, targetLanguage.value, signal)
+    .catch(() => [] as TranslatedBlock[])
   try {
-    const blocks = await api.pageBlocks(paperId.value, page.value)
-    if (request === pageRequest) {
-      pageBlocks.value = blocks
-      checkAnchor()
-      const cached = await api.translatedPage(paperId.value, page.value, targetLanguage.value)
-        .catch(() => [] as TranslatedBlock[])
-      if (request === pageRequest) mergeTranslations(cached)
-    }
+    const blocks = pageCache.get(current) ?? await api.pageBlocks(id, current, signal)
+    if (request !== pageRequest) return
+    pageCache.delete(current)
+    pageCache.set(current, blocks)
+    if (pageCache.size > 8) pageCache.delete(pageCache.keys().next().value!)
+    pageBlocks.value = blocks
+    checkAnchor()
+    const cached = await cachedText
+    if (request === pageRequest && cached.length) mergeTranslations(cached)
   } catch (error) {
     if (request === pageRequest) {
       pageBlocks.value = []
-      failure.value = errorMessage(error)
+      pageFailure.value = errorMessage(error)
     }
   }
 }
@@ -248,6 +290,9 @@ onMounted(() => {
   void load()
 })
 onBeforeUnmount(() => {
+  ++pageRequest
+  ++documentRequest
+  pageFetch?.abort()
   translationRun += 1
   clearTimeout(translationTimer)
   window.removeEventListener('keydown', onKeydown)
@@ -341,6 +386,7 @@ async function translatePage(): Promise<void> {
   if (!blocks.length) {
     return
   }
+  const run = translationRun
   translating.value = true
   failure.value = ''
   try {
@@ -349,13 +395,9 @@ async function translatePage(): Promise<void> {
       blocks.map((block) => block.id),
       targetLanguage.value,
     )
-    const translatedIds = new Set(results.map((item) => item.block_id))
-    translations.value = [
-      ...translations.value.filter((item) => !translatedIds.has(item.block_id)),
-      ...results,
-    ]
+    if (run === translationRun) mergeTranslations(results)
   } catch (error) {
-    failure.value = errorMessage(error)
+    if (run === translationRun) failure.value = errorMessage(error)
   } finally {
     translating.value = false
   }
@@ -363,7 +405,11 @@ async function translatePage(): Promise<void> {
 
 function mergeTranslations(values: TranslatedBlock[]): void {
   const ids = new Set(values.map((b) => b.block_id))
-  translations.value = [...translations.value.filter((b) => !ids.has(b.block_id)), ...values]
+  const merged = [...translations.value.filter((b) => !ids.has(b.block_id)), ...values]
+  // Older translations are available via the per-page server cache.
+  const keep = new Set([page.value, ...merged.map(b => b.page).reverse()])
+  const recent = new Set([...keep].slice(0, 5))
+  translations.value = merged.filter(b => recent.has(b.page))
 }
 
 async function pollTranslation(): Promise<void> {
@@ -391,7 +437,10 @@ async function translateWhole(): Promise<void> {
   if (!paperId.value || wholeTranslationActive.value) return
   failure.value = ''
   try {
-    wholeTranslation.value = await api.translateWhole(paperId.value, targetLanguage.value)
+    const run = translationRun
+    const job = await api.translateWhole(paperId.value, targetLanguage.value)
+    if (run !== translationRun) return
+    wholeTranslation.value = job
     clearTimeout(translationTimer)
     await pollTranslation()
   } catch (error) { failure.value = errorMessage(error) }
@@ -417,10 +466,16 @@ async function recognizePage(): Promise<void> {
   structureBusy.value = true
   failure.value = ''
   try {
-    const result = await api.enrichPage(paperId.value, page.value)
-    pageBlocks.value = result.blocks
+    const request = pageRequest
+    const id = paperId.value
+    const current = page.value
+    const result = await api.enrichPage(id, current)
+    if (id !== paperId.value) return
+    pageCache.delete(current)
+    if (request === pageRequest) pageBlocks.value = result.blocks
     if (paper.value) paper.value.metadata = result.metadata
-    references.value = await api.readerReferences(paperId.value)
+    const refs = await api.readerReferences(id)
+    if (id === paperId.value) references.value = refs
   } catch (error) { failure.value = errorMessage(error) }
   finally { structureBusy.value = false }
 }
@@ -458,6 +513,7 @@ async function rebuildReferences(): Promise<void> {
     if (id !== paperId.value || !paper.value) return
     references.value = refs
     paper.value.metadata.reference_gaps = result.gaps
+    pageCache.clear()
     repairMessage.value = '已核对 ' + result.count + ' 条参考文献' +
       (result.repairs.length ? '，其中 ' + result.repairs.length + ' 条来自局部 OCR，请对照原文。' : '。')
     await loadPageBlocks()
@@ -523,8 +579,8 @@ function trimmedChangeText(change: VersionChange): string {
 <template>
   <section v-if="!paperId" class="empty">
     <div>
-      <p class="empty-title">还没有选择论文</p>
-      <p class="muted">先到书架上传并解析一篇 PDF。</p>
+      <h1 class="empty-title">还没有选择论文</h1>
+      <p class="muted">从书架选择一篇已解析的论文，或导入新的 PDF。</p>
       <RouterLink class="btn" to="/library">去书架</RouterLink>
     </div>
   </section>
@@ -533,7 +589,7 @@ function trimmedChangeText(change: VersionChange): string {
     <header class="page-head">
       <div>
         <RouterLink class="mono faint" to="/library">← 书架</RouterLink>
-        <h1 class="page-title">{{ paper?.title ?? '加载中…' }}</h1>
+        <h1 class="page-title">{{ paper?.title || paper?.filename || (loading ? '加载中…' : '无法打开论文') }}</h1>
         <p v-if="paperAuthors" class="page-meta">{{ paperAuthors }}</p>
         <p v-if="paperInstitutions" class="page-meta">{{ paperInstitutions }}</p>
         <p class="page-meta">
@@ -541,10 +597,12 @@ function trimmedChangeText(change: VersionChange): string {
           {{ paper?.parse_engine ?? '未解析' }}
         </p>
       </div>
-      <span class="tag">{{ paper?.status ?? 'loading' }}</span>
+      <StatusTag v-if="paper" :status="paper.status" />
     </header>
 
-    <p v-if="failure" class="error-line">{{ failure }}</p>
+    <p v-if="failure" class="error-line" role="alert">{{ failure }}
+      <button v-if="!paper" class="btn btn-small" @click="load">重新加载</button>
+    </p>
     <div class="panel reading-actions">
       <div class="row">
         <select v-model="targetLanguage" class="select" aria-label="译文语言" :disabled="wholeTranslationActive" @change="changeLanguage">
@@ -572,9 +630,9 @@ function trimmedChangeText(change: VersionChange): string {
     </p>
     <p v-if="repairMessage" role="status">{{ repairMessage }}</p>
     <p v-for="warning in parseWarnings" :key="warning" class="error-line">{{ warning }}</p>
-    <div v-if="loading" class="empty">正在打开论文…</div>
+    <div v-if="loading" class="empty" role="status">正在打开论文…</div>
 
-    <div v-else class="reader-grid" :class="{ 'is-focus': focusMode }">
+    <div v-else-if="paper" class="reader-grid" :class="{ 'is-focus': focusMode }">
       <aside class="panel reader-outline">
         <div class="panel-head">
           <span class="panel-title">目录</span>
@@ -622,6 +680,9 @@ function trimmedChangeText(change: VersionChange): string {
       </aside>
 
       <div class="pdf-column">
+        <p v-if="pageFailure" class="error-line" role="alert">第 {{ page }} 页对照文本加载失败。{{ pageFailure }}
+          <button class="btn btn-small" @click="loadPageBlocks">重试本页</button>
+        </p>
         <div class="pdf-toolbar">
           <RouterLink v-if="route.query.from === 'chat'" class="btn btn-small"
             :to="{ path: '/chat', query: { returnTo: route.query.returnTo } }">返回问答</RouterLink>
@@ -637,7 +698,11 @@ function trimmedChangeText(change: VersionChange): string {
             >
               上一页
             </button>
-            <span class="mono">{{ page }} / {{ numPages || paper?.pages || '—' }}</span>
+            <form class="pager mono" @submit.prevent="jumpPage">
+              <input ref="jumpInput" class="input" type="number" required min="1"
+                :max="numPages || paper?.pages || undefined" aria-label="跳转页码" title="输入页码后回车跳转"
+                :value="page" @change="jumpPage" /> / {{ numPages || paper?.pages || '—' }}
+            </form>
             <button
               class="btn btn-ghost btn-small"
               type="button"
@@ -718,6 +783,7 @@ function trimmedChangeText(change: VersionChange): string {
             />
           </div>
           <BilingualPane
+            :key="paperId + targetLanguage"
             :paper-id="paperId"
             :reference-labels="references.map(r => r.label ?? String(r.index ?? ''))"
             :page="page"
@@ -742,7 +808,7 @@ function trimmedChangeText(change: VersionChange): string {
           </div>
           <div class="panel-body stack">
             <div class="row">
-              <select v-model="diffTarget" class="input diff-select">
+              <select aria-label="选择对比版本" v-model="diffTarget" class="input diff-select">
                 <option
                   v-for="candidate in versions"
                   :key="candidate.paper_id"
@@ -808,7 +874,9 @@ function trimmedChangeText(change: VersionChange): string {
 
     <Teleport to="body">
       <button
-        v-if="!assistantOpen && !focusMode"
+        ref="assistantButton"
+        v-show="!assistantOpen && !focusMode"
+        aria-haspopup="dialog"
         class="assistant-tab"
         type="button"
         aria-controls="reader-assistant"
@@ -819,15 +887,10 @@ function trimmedChangeText(change: VersionChange): string {
         <span class="assistant-tab-dot" aria-hidden="true"></span>
       </button>
 
-      <div
-        v-if="assistantOpen"
-        class="assistant-backdrop"
-        aria-hidden="true"
-        @click="assistantOpen = false"
-      ></div>
-
-      <aside
-        v-if="assistantOpen"
+      <dialog
+        ref="dialog"
+        @cancel.prevent="assistantOpen = false"
+        @click.self="assistantOpen = false"
         id="reader-assistant"
         class="panel reader-assistant"
         aria-label="论文问答"
@@ -844,6 +907,7 @@ function trimmedChangeText(change: VersionChange): string {
         <div class="panel-body stack">
           <form class="stack" @submit.prevent="ask">
             <textarea
+              aria-label="向当前论文提问"
               v-model="question"
               class="textarea"
               rows="3"
@@ -871,12 +935,15 @@ function trimmedChangeText(change: VersionChange): string {
             回答会带页码与原文片段，点击引用可跳回 PDF。
           </p>
         </div>
-      </aside>
+      </dialog>
     </Teleport>
   </section>
 </template>
 
 <style scoped>
+.pager { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.pager input { width: 68px; padding: 4px 5px; }
+
 .error-line {
   margin-bottom: 12px;
   color: var(--oxblood);
@@ -1063,15 +1130,16 @@ function trimmedChangeText(change: VersionChange): string {
   background: var(--petrol);
 }
 
-.assistant-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  background: transparent;
-}
+.reader-assistant::backdrop { background: rgba(29,36,32,.25); }
+.reader-assistant:not([open]) { display: none; }
 
 .reader-assistant {
   position: fixed;
+  padding: 0;
+  margin: 0;
+  left: auto;
+  height: calc(100dvh - 88px);
+  color: var(--ink);
   top: 72px;
   right: 16px;
   bottom: 16px;
@@ -1245,9 +1313,6 @@ function trimmedChangeText(change: VersionChange): string {
 }
 
 @media (max-width: 900px) {
-  .assistant-backdrop {
-    background: rgba(29, 36, 32, 0.34);
-  }
 
   .reader-assistant {
     top: 64px;
@@ -1271,5 +1336,17 @@ function trimmedChangeText(change: VersionChange): string {
 </style>
 
 <style scoped>
+.pdf-toolbar .row, .zoom-group { flex-wrap: wrap; }
+.pager { flex: none; }
+@media(max-width: 680px) {
+  .reader-grid { grid-template-columns: minmax(0,1fr); }
+  .reader-main > .bilingual-pane { width: 100%; }
+  .pdf-toolbar .row { gap: 6px; }
+  .assistant-tab { top: auto; bottom: 10px; right: 10px; padding: 9px 12px; border-radius: 6px; }
+  .assistant-tab-label { writing-mode: horizontal-tb; }
+  .assistant-tab-dot { display: none; }
+  .outline-item span:first-child { overflow-wrap: anywhere; }
+}
+
 .reading-actions{padding:12px;margin-bottom:16px}.reading-actions .row{flex-wrap:wrap;gap:8px}.reading-actions p{font-size:12px;margin:8px 0 0}
 </style>

@@ -1,11 +1,32 @@
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import { api } from '@/api/endpoints'
 import type { HealthResponse } from '@/types'
 
 const route = useRoute()
+const router = useRouter()
+const main = ref<HTMLElement>()
+function skip() {
+  main.value?.focus({ preventScroll: true })
+  main.value?.scrollIntoView({block:'start'})
+}
+async function upload() {
+  if (route.name !== 'library') {
+    await router.push('/library')
+    await nextTick()
+  }
+  const picker = document.querySelector<HTMLInputElement>('#pdf-upload')
+  picker?.focus()
+  picker?.click()
+}
+watch(() => route.fullPath, async (_, previous) => {
+  document.title = (route.meta.title || '科研助手') + ' · Margin'
+  if (!previous || route.query.returnTo) return
+  await nextTick()
+  main.value?.focus({ preventScroll: true })
+}, { immediate: true })
 
 const health = ref<HealthResponse>()
 const checking = ref(false)
@@ -45,12 +66,12 @@ onBeforeUnmount(() => {
 })
 
 const nav = [
-  { to: '/library', label: '书架' },
-  { to: '/reader', label: '阅读' },
-  { to: '/chat', label: '问答' },
-  { to: '/discovery', label: '发现' },
-  { to: '/graph', label: '图谱' },
-  { to: '/writing', label: '写作' },
+  { to: '/library', label: '书架', icon: 'M4 4h4v16H4z M10 4h3v16h-3z M15 5l3-1 3 15-3 1z' },
+  { to: '/reader', label: '阅读', icon: 'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14' },
+  { to: '/chat', label: '问答', icon: 'M5 4h14q2 0 2 2v10q0 2-2 2H9l-5 3v-3q-1 0-1-2V6q0-2 2-2M7 9h10M7 13h6' },
+  { to: '/discovery', label: '发现', icon: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M16 8l-6 2-2 6 6-2z' },
+  { to: '/graph', label: '图谱', icon: 'M11 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 13a3 3 0 1 1-6 0 3 3 0 1 1 6 0M7 9l-1 6m3 2 6-3m-5-6 5 3' },
+  { to: '/writing', label: '写作', icon: 'M4 20l1-5L17 3l4 4L9 19z M14 6l4 4 M14 20h7' },
 ]
 
 const currentTitle = computed(() => String(route.meta.title ?? 'Margin'))
@@ -58,6 +79,7 @@ const currentTitle = computed(() => String(route.meta.title ?? 'Margin'))
 
 <template>
   <div class="shell">
+    <a class="skip" href="#main" @click.prevent="skip">跳到主要内容</a>
     <aside class="rail">
       <RouterLink class="brand" to="/library">
         <span class="brand-mark">M</span>
@@ -69,6 +91,7 @@ const currentTitle = computed(() => String(route.meta.title ?? 'Margin'))
 
       <nav class="rail-nav" aria-label="主导航">
         <RouterLink v-for="item in nav" :key="item.to" class="rail-link" :to="item.to">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path :d="item.icon"/></svg>
           {{ item.label }}
         </RouterLink>
       </nav>
@@ -81,17 +104,18 @@ const currentTitle = computed(() => String(route.meta.title ?? 'Margin'))
 
     <div class="workspace">
       <header class="topbar">
-        <div class="topbar-title">{{ currentTitle }}</div>
+        <div class="topbar-title"><span class="mobile-brand">Margin</span><span class="desktop-title">{{ currentTitle }}</span></div>
         <div class="topbar-actions">
           <button type="button" class="btn btn-ghost btn-small" :disabled="checking"
             :title="(health?.llm_model ?? '模型状态') + ' · 点击重新检测'" @click="refresh(true)">
+            <span v-if="health?.llm_status === 'ready' && !offline" class="status-dot"></span>
             <span role="status">{{ label }}</span>
           </button>
-          <RouterLink class="btn btn-ghost" to="/library">上传 PDF</RouterLink>
+          <button class="btn" type="button" @click="upload">上传 PDF</button>
         </div>
       </header>
 
-      <main class="surface">
+      <main id="main" ref="main" class="surface" tabindex="-1">
         <slot />
       </main>
     </div>

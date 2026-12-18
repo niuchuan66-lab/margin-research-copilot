@@ -13,6 +13,10 @@ jobs:
         shell: bash
         run: |
           for batch in 1 2 3 4; do
-            curl --fail --silent --show-error --max-time 60 --retry 2 \
-              -X POST https://niuchuanbo-margin-research-copilot.ms.show/api/v1/discovery/refresh-due
+            response=$(curl --fail --silent --show-error --max-time 60 --retry 2 \
+              --user-agent 'Margin-Literature/0.6 (+https://github.com/niuchuan66-lab/margin-research-copilot)' \
+              -X POST https://niuchuanbo-margin-research-copilot.ms.show/api/v1/discovery/refresh-due)
+            remaining=$(jq -er '.remaining | select(type == "number")' <<< "$response")
+            echo "Batch $batch complete, $remaining remaining"
+            if (( remaining == 0 )); then break; fi
           done

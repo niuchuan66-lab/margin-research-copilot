@@ -19,9 +19,16 @@ const referencePaper = ref('')
 const referenceResults = ref<ReferenceResolution[]>([])
 const importing = ref<Record<string, boolean>>({})
 const votes = ref<Record<string, number>>({})
-const storedUser = localStorage.getItem('margin-discovery-user') ?? ''
-const userId = /^[A-Za-z0-9_-]{1,64}$/.test(storedUser) ? storedUser : crypto.randomUUID()
-localStorage.setItem('margin-discovery-user', userId)
+let userId = ''
+try {
+  const stored = localStorage.getItem('margin-discovery-user') ?? ''
+  userId = /^[A-Za-z0-9_-]{1,64}$/.test(stored) ? stored : crypto.randomUUID()
+  localStorage.setItem('margin-discovery-user', userId)
+} catch {
+  userId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+  notice.value = '浏览器禁用了本地存储，重新进入此页后无法恢复追踪记录。'
+}
+const searched = ref(false)
 
 onMounted(async () => {
   await papers.fetchPapers()
@@ -37,6 +44,9 @@ async function search(): Promise<void> {
   loading.value = true
   failure.value = ''
   try {
+    searched.value = true
+    hits.value = []
+    referenceResults.value = []
     hits.value = await api.discovery(query.value.trim(), source.value, 10)
   } catch (error) {
     failure.value = errorMessage(error)
@@ -54,6 +64,9 @@ async function recommend(): Promise<void> {
   loading.value = true
   failure.value = ''
   try {
+    searched.value = true
+    hits.value = []
+    referenceResults.value = []
     hits.value = await api.recommend(ids, 8, userId)
   } catch (error) {
     failure.value = errorMessage(error)
@@ -90,6 +103,8 @@ async function subscribe(): Promise<void> {
 
 async function refreshTopic(item: TopicSubscription): Promise<void> {
   loading.value = true
+  failure.value = ''
+  searched.value = true
   try {
     const result = await api.refreshTopic(item.id, userId)
     subscriptions.value = subscriptions.value.map(s => s.id === result.id ? result : s)
@@ -109,6 +124,7 @@ async function resolveReferences(): Promise<void> {
   loading.value = true
   failure.value = ''
   try {
+    searched.value = true
     const result = await api.resolveReferences(referencePaper.value)
     referenceResults.value = result.items
     hits.value = result.items.flatMap(r => r.hit ? [r.hit] : [])
@@ -136,7 +152,7 @@ async function resolveReferences(): Promise<void> {
     </header>
 
     <form class="search-bar panel" @submit.prevent="search">
-      <input v-model="query" class="input" placeholder="主题、论文名或关键词" />
+      <input aria-label="检索主题、论文名或关键词" v-model="query" class="input" placeholder="主题、论文名或关键词" />
       <select v-model="source" class="select source-select" aria-label="数据源">
         <option value="arxiv">arXiv</option>
         <option value="openalex">OpenAlex</option>
@@ -154,14 +170,14 @@ async function resolveReferences(): Promise<void> {
         <button class="btn btn-ghost btn-small" @click="subscribe">追踪当前主题</button>
         <select v-model="referencePaper" class="select reference-select" aria-label="参考文献来源论文">
           <option value="">选择来源论文</option>
-          <option v-for="paper in papers.readyPapers" :key="paper.id" :value="paper.id">{{ paper.title ?? paper.filename }}</option>
+          <option v-for="paper in papers.readyPapers" :key="paper.id" :value="paper.id">{{ paper.title ?? paper.filename }}{{ paper.title ? " · " + paper.filename : "" }}</option>
         </select>
         <button class="btn btn-ghost btn-small" :disabled="loading || !referencePaper" @click="resolveReferences">从参考文献检索</button>
       </div>
       <div v-for="item in subscriptions" :key="item.id" class="row tracked-topic">
         <strong>{{ item.query }}</strong><span class="faint">每 {{ item.interval_hours }} 小时 · {{ item.results.length }} 条结果</span>
         <button class="btn btn-ghost btn-small" :disabled="loading" @click="refreshTopic(item)">立即刷新</button>
-        <button class="btn btn-ghost btn-small" @click="hits = item.results">查看结果</button>
+        <button class="btn btn-ghost btn-small" @click="hits = item.results; searched = true; failure = item.error ?? ''">查看结果</button>
         <button class="btn btn-ghost btn-small" @click="cancelTopic(item.id)">取消追踪</button>
       </div>
       <details v-if="referenceResults.length"><summary>参考文献匹配详情</summary>
@@ -170,9 +186,10 @@ async function resolveReferences(): Promise<void> {
     </div>
     <p v-if="notice" class="faint" role="status">{{ notice }}</p>
 
-    <p v-if="failure" class="error-line">{{ failure }}</p>
-    <div v-if="loading" class="empty">正在检索学术源…</div>
-    <div v-else-if="!hits.length" class="empty">
+    <p v-if="failure" role="alert" class="error-line">{{ failure }}</p>
+    <div v-if="loading" role="status" class="empty">正在检索学术源…</div>
+    <div v-else-if="!hits.length && !failure && searched" class="empty" role="status">未找到匹配的论文，请尝试其他关键词或切换学术源。</div>
+    <div v-else-if="!hits.length && !failure" class="empty">
       <div>
         <p class="empty-title">输入一个主题开始</p>
         <p class="muted">找到论文后可直接入库；喜欢或不感兴趣的反馈会用于后续推荐。</p>

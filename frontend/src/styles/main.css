@@ -4,8 +4,8 @@
   --surface: #fcfcfb;
   --ink: #1d2420;
   --ink-2: #5a625c;
-  --ink-3: #8a918a;
-  --rule: #d8d4c8;
+  --ink-3: #56635e;
+  --rule: #cdd7d1;
   --rule-soft: #e6e8e2;
   --oxblood: #7a2e35;
   --petrol: #2f5d62;
@@ -15,9 +15,9 @@
   --series-3: #6250d6;
   --series-4: #eda100;
   --font-serif: "Literata", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
-  --font-sans: "Public Sans", "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: "Public Sans", "Microsoft YaHei UI", "PingFang SC", "Avenir Next", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "IBM Plex Mono", "Cascadia Code", Consolas, monospace;
-  --radius: 2px;
+  --radius: 7px;
   --shadow-none: none;
 }
 
@@ -115,7 +115,9 @@ p {
   place-items: center;
   width: 34px;
   height: 34px;
-  border: 1px solid var(--ink);
+  color: white;
+  background: var(--petrol);
+  border-radius: var(--radius);
   font-family: var(--font-serif);
   font-size: 20px;
   line-height: 1;
@@ -132,19 +134,23 @@ p {
   display: block;
   margin-top: 1px;
   color: var(--ink-3);
-  font-size: 11px;
+  font-size: 12px;
   letter-spacing: 0.08em;
 }
 
 .rail-nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-top: 42px;
+  gap: 6px;
+  margin-top: 36px;
 }
 
 .rail-link {
-  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 11px 14px;
+  border-radius: var(--radius);
   border-left: 2px solid transparent;
   color: var(--ink-2);
   font-size: 14px;
@@ -158,9 +164,10 @@ p {
 }
 
 .rail-link.router-link-active {
-  border-left-color: var(--oxblood);
-  color: var(--ink);
-  background: linear-gradient(90deg, rgba(122, 46, 53, 0.06), transparent);
+  border-left-color: var(--petrol);
+  font-weight: 600;
+  color: var(--petrol);
+  background: #e1ede8;
 }
 
 .rail-foot {
@@ -172,7 +179,7 @@ p {
   border-top: 1px solid var(--rule-soft);
   color: var(--ink-3);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
 }
 
 .workspace {
@@ -193,6 +200,7 @@ p {
   backdrop-filter: blur(6px);
 }
 
+.mobile-brand { display: none; }
 .topbar-title {
   color: var(--ink-2);
   font-size: 13px;
@@ -241,14 +249,15 @@ p {
 }
 
 .page-title {
-  font-size: clamp(28px, 3vw, 40px);
+  font-size: clamp(26px, 2.5vw, 34px);
+  overflow-wrap: anywhere;
 }
 
 .page-meta {
   margin-top: 6px;
   color: var(--ink-3);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .btn {
@@ -260,8 +269,9 @@ p {
   padding: 7px 14px;
   border: 1px solid var(--ink);
   border-radius: var(--radius);
-  background: var(--ink);
-  color: var(--paper);
+  background: var(--petrol);
+  border-color: var(--petrol);
+  color: white;
   font-size: 13px;
   text-decoration: none;
   white-space: nowrap;
@@ -269,8 +279,8 @@ p {
 }
 
 .btn:hover {
-  background: var(--oxblood);
-  border-color: var(--oxblood);
+  background: #1b474b;
+  border-color: #1b474b;
 }
 
 .btn:disabled {
@@ -279,6 +289,7 @@ p {
 }
 
 .btn-ghost {
+  border-color: #8ea19a;
   background: transparent;
   color: var(--ink);
 }
@@ -290,7 +301,7 @@ p {
 }
 
 .btn-small {
-  min-height: 28px;
+  min-height: 32px;
   padding: 4px 10px;
   font-size: 12px;
 }
@@ -355,7 +366,7 @@ p {
 
 .mono {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .tag {
@@ -367,7 +378,7 @@ p {
   border-radius: 999px;
   color: var(--ink-2);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -383,7 +394,7 @@ p {
 
 .tag-warn {
   border-color: rgba(138, 106, 47, 0.4);
-  color: #8a6a2f;
+  color: #75561d;
 }
 
 .table {
@@ -397,7 +408,7 @@ p {
   border-bottom: 1px solid var(--rule);
   color: var(--ink-3);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 500;
   text-align: left;
 }
@@ -473,9 +484,31 @@ p {
   border: 0;
 }
 
+.skip {
+  position: fixed;
+  z-index: 200;
+  left: 12px;
+  top: 10px;
+  background: var(--ink);
+  color: white;
+  padding: 9px 16px;
+  transform: translateY(-180%);
+}
+.skip:focus { transform: none; }
+.surface:focus { outline: none; }
+.surface, button, summary, input, select, textarea, a { scroll-margin-top: 72px; }
+summary { cursor: pointer; }
+.page-head > div, .panel, .stack, .row > * { min-width: 0; }
+.page-meta, .panel, .error-line, .notice-line { overflow-wrap: anywhere; }
+.table th { white-space: nowrap; background: var(--paper-2); }
+.input::placeholder, .textarea::placeholder { color: var(--ink-3); opacity: 1; }
+input[type="checkbox"] { accent-color: var(--petrol); }
+.input, .select, .textarea { border-color: #8b9c95; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline-width: 3px; }
 @media (max-width: 900px) {
   .shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
   }
 
   .rail {
@@ -518,10 +551,31 @@ p {
 
   .page-head {
     align-items: flex-start;
-    flex-direction: column;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 16px;
+    padding-bottom: 14px;
   }
 }
-
+@media (max-width: 680px) {
+  .rail { display: block; padding: 6px 8px; }
+  .brand, .desktop-title { display: none; }
+  .mobile-brand { display: inline; font-family: var(--font-serif); font-size: 17px; }
+  .rail-nav { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 2px; }
+  .rail-link { flex-direction: column; padding: 7px 1px 4px; gap: 3px; font-size: 13px; }
+  .rail-link.router-link-active { background: #e1ede8; border-bottom-color: var(--petrol); }
+  .topbar { padding: 0 14px; min-height: 50px; height: auto; }
+  .topbar-actions { gap: 6px; }
+  .topbar-actions span { overflow-wrap: anywhere; }
+  .topbar-actions button:first-child { white-space: normal; line-height: 1.4; max-width: 49vw; }
+  .topbar-title { font-weight: 600; color: var(--petrol); }
+  .surface { padding: 16px 12px; }
+  .panel-head, .row { flex-wrap: wrap; gap: 8px; }
+  .btn, .btn-small { min-height: 36px; padding-inline: 10px; }
+  .empty { padding: 18px; min-height: 145px; }
+  .textarea, .select, .input { font-size: 16px; }
+  .select { max-width: 100%; }
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

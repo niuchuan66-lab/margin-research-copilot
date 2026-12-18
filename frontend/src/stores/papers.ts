@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
+import { resolveScope } from '@/lib/scope'
 import { api } from '@/api/endpoints'
 import type {
   DedupActionResponse,
@@ -30,26 +31,26 @@ export const usePapersStore = defineStore('papers', () => {
     papers.value.filter((paper) => paper.status === 'ready'),
   )
 
+  const scope = ref<string[] | null>(null)
+  const selectedIds = computed(() => resolveScope(readyPapers.value, scope.value))
+  let listVersion = 0
+
   async function fetchPapers(): Promise<void> {
+    const version = ++listVersion
     loading.value = true
     error.value = null
     try {
-      papers.value = await api.listPapers()
+      const result = await api.listPapers()
+      if (version !== listVersion) return
+      papers.value = result
+      if (scope.value) scope.value = selectedIds.value
       for (const paper of papers.value.filter((item) => item.status === 'parsing')) {
-        try {
-          const job = await api.parseStatus(paper.id)
-          jobs.value[paper.id] = job
-          if (job.status === 'queued' || job.status === 'running') {
-            void pollJob(paper.id)
-          }
-        } catch {
-          // The backend may have restarted and lost its in-memory job.
-        }
+        if (!polling.has(paper.id)) void pollJob(paper.id)
       }
     } catch (cause) {
-      error.value = messageOf(cause)
+      if (version === listVersion) error.value = messageOf(cause)
     } finally {
-      loading.value = false
+      if (version === listVersion) loading.value = false
     }
   }
 
@@ -90,8 +91,8 @@ export const usePapersStore = defineStore('papers', () => {
           break
         }
         if (job.status === 'failed') {
-          error.value = job.error ?? job.message
           await fetchPapers()
+          if (!error.value) error.value = job.error ?? job.message
           break
         }
       }
@@ -144,6 +145,8 @@ export const usePapersStore = defineStore('papers', () => {
     lastDedupPaperId,
     jobs,
     readyPapers,
+    scope,
+    selectedIds,
     fetchPapers,
     uploadAndParse,
     parsePaper,

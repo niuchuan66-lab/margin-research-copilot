@@ -34,8 +34,8 @@ export const api = {
   listPapers: () => apiFetch<PaperSummary[]>('/papers'),
   getPaper: (paperId: string, includeBlocks = true) =>
     apiFetch<Paper>(`/papers/${paperId}?include_blocks=${includeBlocks}`),
-  pageBlocks: (paperId: string, page: number) =>
-    apiFetch<Block[]>(`/papers/${paperId}/blocks?page=${page}`),
+  pageBlocks: (paperId: string, page: number, signal?: AbortSignal) =>
+    apiFetch<Block[]>(`/papers/${paperId}/blocks?page=${page}`, { signal }),
   uploadPaper: (file: File) => {
     const form = new FormData()
     form.append('file', file)
@@ -100,8 +100,8 @@ export const api = {
     apiFetch<TranslationJob>(`/reader/translation-jobs/${jobId}?page=${page}`),
   cancelTranslation: (jobId: string) =>
     apiFetch<TranslationJob>(`/reader/translation-jobs/${jobId}/cancel`, { method: 'POST' }),
-  translatedPage: (paperId: string, page: number, language: string) =>
-    apiFetch<TranslatedBlock[]>(`/reader/${paperId}/translations?page=${page}&target_lang=${encodeURIComponent(language)}`),
+  translatedPage: (paperId: string, page: number, language: string, signal?: AbortSignal) =>
+    apiFetch<TranslatedBlock[]>(`/reader/${paperId}/translations?page=${page}&target_lang=${encodeURIComponent(language)}`, { signal }),
   translationExportUrl: (jobId: string, format: 'markdown' | 'html') =>
     `${API_BASE}/reader/translation-jobs/${jobId}/export?format=${format}`,
   enrichPage: (paperId: string, page: number) =>

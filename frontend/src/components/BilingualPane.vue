@@ -271,6 +271,7 @@ async function requestHover(
   hover.value = { key, x, y, text, result: null, loading: true }
   try {
     const result = await props.translateText(text)
+    if (hoverCache.size >= 80) hoverCache.delete(hoverCache.keys().next().value!)
     hoverCache.set(key, result)
     if (hover.value?.key === key) {
       hover.value = { key, x, y, text, result, loading: false }
@@ -336,14 +337,14 @@ async function translateSelection(): Promise<void> {
   <div class="panel bilingual-pane">
     <div class="panel-head">
       <span class="panel-title">双语对照</span>
-      <span class="mono faint">已译 {{ translatedPages }} 页</span>
+      <span class="mono faint">最近译文 {{ translatedPages }} 页</span>
     </div>
     <div class="bilingual-body">
       <details class="selection-box">
         <summary class="selection-summary">局部翻译（选中或粘贴文本）</summary>
         <div class="stack">
           <div class="row">
-            <input v-model="selectionText" class="input" placeholder="粘贴一段原文" />
+            <input aria-label="局部翻译原文" v-model="selectionText" class="input" placeholder="粘贴一段原文" />
             <button
               class="btn btn-small"
               type="button"
@@ -365,7 +366,7 @@ async function translateSelection(): Promise<void> {
           </p>
         </div>
       </details>
-      <div ref="listRef" class="bilingual-list" @mouseup="captureSelection" @scroll.passive="scrollLink.scroll">
+      <div ref="listRef" class="bilingual-list" tabindex="0" role="region" aria-label="双语对照段落" @mouseup="captureSelection" @scroll.passive="scrollLink.scroll">
         <section
           v-for="group in groups"
           :key="group.page"

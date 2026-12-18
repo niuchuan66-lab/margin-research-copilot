@@ -37,24 +37,39 @@ let pdf: PDFDocumentProxy | null = null
 let renderTask: { cancel: () => void; promise: Promise<unknown> } | null = null
 let resizeObserver: ResizeObserver | null = null
 let renderToken = 0
+let documentToken = 0
+let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null
+let previousPage: PDFPageProxy | null = null
+let resizeFrame = 0
 let lastWidth = 0
 let highlightContext: { page: number; view: number[]; viewport: {
   convertToViewportRectangle: (rect: number[]) => number[]
 } } | null = null
 
 async function load(): Promise<void> {
+  const version = ++documentToken
+  ++renderToken
+  renderTask?.cancel()
+  previousPage = null
+  pdf = null
+  highlightStyle.value = null
   state.value = 'loading'
   highlightContext = null
   error.value = ''
   try {
-    if (pdf) {
-      await pdf.destroy()
-      pdf = null
-    }
-    pdf = await pdfjsLib.getDocument({ url: props.url }).promise
+    const old = loadingTask
+    loadingTask = null
+    await old?.destroy()
+    if (version !== documentToken) return
+    loadingTask = pdfjsLib.getDocument({ url: props.url, disableStream: true,
+      disableAutoFetch: true, rangeChunkSize: 256 * 1024 })
+    const doc = await loadingTask.promise
+    if (version !== documentToken) return
+    pdf = doc
     emit('loaded', pdf.numPages)
     await render()
   } catch (cause) {
+    if (version !== documentToken) return
     state.value = 'error'
     error.value = cause instanceof Error ? cause.message : String(cause)
   }
@@ -71,6 +86,11 @@ async function render(reason: 'page' | 'zoom' | 'resize' = 'page'): Promise<void
     return
   }
   const token = ++renderToken
+  renderTask?.cancel()
+  if (reason === 'page') {
+    highlightStyle.value = null
+    highlightContext = null
+  }
   try {
     const pageNumber = Math.min(Math.max(props.page, 1), pdf.numPages)
     const page: PDFPageProxy = await pdf.getPage(pageNumber)
@@ -80,7 +100,10 @@ async function render(reason: 'page' | 'zoom' | 'resize' = 'page'): Promise<void
     const baseViewport = page.getViewport({ scale: 1 })
     const fitScale = shellWidth() / baseViewport.width
     const cssViewport = page.getViewport({ scale: fitScale * props.zoom })
-    const ratio = Math.min(window.devicePixelRatio || 1, 2)
+    // Bound the RGBA backing buffer to ~32 MiB, independently of CSS zoom.
+    const ratio = Math.min(window.devicePixelRatio || 1, 2,
+      Math.sqrt(8_000_000 / (cssViewport.width * cssViewport.height)),
+      8192 / Math.max(cssViewport.width, cssViewport.height))
     const deviceViewport = page.getViewport({ scale: fitScale * props.zoom * ratio })
 
     const canvas = canvasRef.value
@@ -93,7 +116,8 @@ async function render(reason: 'page' | 'zoom' | 'resize' = 'page'): Promise<void
     canvas.style.width = `${Math.floor(cssViewport.width)}px`
     canvas.style.height = `${Math.floor(cssViewport.height)}px`
 
-    renderTask?.cancel()
+    if (previousPage && previousPage !== page) previousPage.cleanup()
+    previousPage = page
     renderTask = page.render({ canvasContext: context, viewport: deviceViewport })
     await renderTask.promise
     if (token !== renderToken) {
@@ -209,7 +233,8 @@ onMounted(() => {
       const width = shellWidth()
       if (state.value === 'ready' && Math.abs(width - lastWidth) >= 2) {
         lastWidth = width
-        void render('resize')
+        cancelAnimationFrame(resizeFrame)
+        resizeFrame = requestAnimationFrame(() => void render('resize'))
       }
     })
     resizeObserver.observe(shell)
@@ -220,7 +245,11 @@ onBeforeUnmount(() => {
   renderToken += 1
   renderTask?.cancel()
   resizeObserver?.disconnect()
-  void pdf?.destroy()
+  ++documentToken
+  cancelAnimationFrame(resizeFrame)
+  void loadingTask?.destroy()
+  pdf = null
+  previousPage = null
 })
 
 watch(() => props.url, load)
@@ -231,12 +260,12 @@ watch(() => [props.highlight, props.position], () => follow(), { flush: 'post' }
 </script>
 
 <template>
-  <div ref="shellRef" class="pdf-shell" @scroll.passive="scrollLink.scroll">
+  <div ref="shellRef" class="pdf-shell" tabindex="0" role="region" :aria-label="`PDF 原文，第 ${page} 页`" @scroll.passive="scrollLink.scroll">
     <div v-if="state === 'loading'" class="pdf-status">正在渲染 PDF…</div>
     <div v-else-if="state === 'error'" class="pdf-status pdf-error">
-      {{ error || 'PDF 加载失败' }}
+      <div role="alert">{{ error || 'PDF 加载失败' }} <button class="btn btn-small" @click="load">重新加载 PDF</button></div>
     </div>
-    <div class="pdf-page">
+    <div v-show="state !== 'error'" class="pdf-page">
       <canvas ref="canvasRef" class="pdf-canvas" aria-label="PDF 页面"></canvas>
       <div v-if="highlightStyle" class="pdf-highlight" :style="highlightStyle"></div>
     </div>

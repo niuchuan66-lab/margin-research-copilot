@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
+import ScopeDetails from '@/components/ScopeDetails.vue'
 import { readCsv, selectColumns, validNumber } from '@/lib/csv'
-import ChartPreview from '@/components/ChartPreview.vue'
 import CitationChip from '@/components/CitationChip.vue'
-import MermaidBlock from '@/components/MermaidBlock.vue'
 import { api } from '@/api/endpoints'
 import { errorMessage } from '@/lib/format'
 import { usePapersStore } from '@/stores/papers'
@@ -15,6 +14,9 @@ import type {
   FigureResponse,
   OutlineResponse,
 } from '@/types'
+
+const ChartPreview = defineAsyncComponent(() => import('@/components/ChartPreview.vue'))
+const MermaidBlock = defineAsyncComponent(() => import('@/components/MermaidBlock.vue'))
 
 const SAMPLE_CSV = `year,accuracy,latency_ms,memory_mb
 2023,0.81,120,1600
@@ -56,7 +58,7 @@ async function generateOutline(): Promise<void> {
   try {
     outline.value = await api.writingOutline(
       idea.value.trim(),
-      papers.readyPapers.map((paper) => paper.id),
+      papers.selectedIds,
     )
   } catch (error) {
     failure.value = errorMessage(error)
@@ -227,23 +229,25 @@ function openCitation(citation: Citation): void {
       <span class="tag">引用来自书架</span>
     </header>
 
-    <p v-if="failure" class="error-line">{{ failure }}</p>
+    <p v-if="failure" role="alert" class="error-line">{{ failure }}</p>
 
     <div class="writing-grid">
       <div class="stack">
         <div class="panel">
           <div class="panel-head">
             <span class="panel-title">从想法到大纲</span>
-            <span class="mono faint">library-only refs</span>
+            <span class="mono faint">引用来自已选论文</span>
           </div>
           <div class="panel-body stack">
+            <ScopeDetails />
             <textarea
+              aria-label="研究想法"
               v-model="idea"
               class="textarea"
               rows="4"
               placeholder="例如：把 citation graph 的 PageRank 用作 RAG 重排信号，验证是否降低跨文献问答的幻觉率。"
             ></textarea>
-            <button class="btn" type="button" :disabled="outlineLoading" @click="generateOutline">
+            <button class="btn" type="button" :disabled="outlineLoading || !papers.selectedIds.length" @click="generateOutline">
               {{ outlineLoading ? '生成中…' : '生成大纲' }}
             </button>
           </div>
@@ -298,7 +302,7 @@ function openCitation(citation: Citation): void {
               <option value="tikz">TikZ</option>
               <option value="matplotlib">Matplotlib 脚本</option>
             </select>
-            <textarea v-model="figureSpec" class="textarea" rows="3"></textarea>
+            <textarea aria-label="图形结构描述" v-model="figureSpec" class="textarea" rows="3"></textarea>
             <button class="btn btn-ghost" type="button" :disabled="figureLoading" @click="generateFigure">
               {{ figureLoading ? '生成中…' : '生成图脚本' }}
             </button>

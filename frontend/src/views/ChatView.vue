@@ -1,22 +1,44 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 
 import AgentTrace from '@/components/AgentTrace.vue'
 import CitationChip from '@/components/CitationChip.vue'
-import ChartPreview from '@/components/ChartPreview.vue'
+import PaperScope from '@/components/PaperScope.vue'
+
 import { formatAnswer } from '@/lib/format'
 import { useChatStore } from '@/stores/chat'
 import { usePapersStore } from '@/stores/papers'
 import type { Citation } from '@/types'
 
+const ChartPreview = defineAsyncComponent(() => import('@/components/ChartPreview.vue'))
 const papers = usePapersStore()
 const chat = useChatStore()
 const router = useRouter()
 const route = useRoute()
+const wide = window.matchMedia('(min-width: 901px)').matches
 const draft = ref('')
 
-const selectedCount = computed(() => chat.selectedPaperIds.length)
+const selectedCount = computed(() => papers.selectedIds.length)
+const canSend = computed(() => !chat.streaming && !!draft.value.trim() &&
+  (selectedCount.value > 0 || (chat.agentMode && !papers.readyPapers.length && !papers.error && !papers.loading)))
+const messages = ref<HTMLElement>()
+const following = ref(true)
+function trackScroll() {
+  const el = messages.value
+  if (el) following.value = el.scrollHeight - el.clientHeight - el.scrollTop < 48
+}
+watch(() => {
+  const last = chat.messages.at(-1)
+  return [last?.id, last?.content, last?.pending, last?.citations.length]
+}, () => {
+  if (messages.value && following.value) messages.value.scrollTop = messages.value.scrollHeight
+}, { flush: 'post' })
+function onEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  send()
+}
 
 onMounted(async () => {
   const target = route.query.returnTo
@@ -30,12 +52,11 @@ onMounted(async () => {
     })
   }
   await papers.fetchPapers()
-  if (chat.selectedPaperIds.length === 0) {
-    chat.setSelectedPapers(papers.readyPapers.map((paper) => paper.id))
-  }
 })
 
 function send(): void {
+  if (!canSend.value) return
+  following.value = true
   const text = draft.value
   draft.value = ''
   void chat.ask(text)
@@ -64,28 +85,13 @@ function openCitation(citation: Citation, returnTo: string): void {
     </header>
 
     <div class="chat-layout">
-      <aside class="panel paper-picker">
-        <div class="panel-head">
-          <span class="panel-title">检索范围</span>
-          <span class="mono faint">{{ papers.readyPapers.length }}</span>
-        </div>
-        <div class="picker-list">
-          <button
-            v-for="paper in papers.readyPapers"
-            :key="paper.id"
-            class="picker-item"
-            :class="{ selected: chat.selectedPaperIds.includes(paper.id) }"
-            type="button"
-            @click="chat.togglePaper(paper.id)"
-          >
-            <span class="picker-title">{{ paper.title ?? paper.filename }}</span>
-            <span class="mono faint">{{ paper.pages }} 页</span>
-          </button>
-          <p v-if="!papers.readyPapers.length" class="faint picker-empty">
-            还没有可检索的论文，先去书架解析。
-          </p>
-        </div>
-      </aside>
+      <details class="panel paper-picker" :open="wide">
+        <summary class="panel-head">
+          <span class="panel-title">检索范围 · {{ selectedCount }} 篇</span>
+          <span class="mono faint">同步图谱和大纲</span>
+        </summary>
+        <PaperScope />
+      </details>
 
       <div class="chat-main">
         <div v-if="!chat.messages.length" class="empty chat-empty">
@@ -99,7 +105,7 @@ function openCitation(citation: Citation, returnTo: string): void {
           </div>
         </div>
 
-        <div v-else class="message-list">
+        <div v-else ref="messages" class="message-list" @scroll.passive="trackScroll">
           <article
             v-for="message in chat.messages"
             :key="message.id"
@@ -110,11 +116,21 @@ function openCitation(citation: Citation, returnTo: string): void {
               {{ message.role === 'user' ? '你' : 'Margin' }}
               <span v-if="message.model" class="faint">· {{ message.model }}</span>
             </div>
-            <p class="message-content" v-html="formatAnswer(
-              message.content ||
-              (message.pending ? (message.agent ? '正在执行任务…' : '正在检索原文…') : ''),
-            )"></p>
-            <p v-if="message.role === 'assistant' && !message.pending && (!message.agent || message.citations.length)" class="faint" role="status">
+            <p v-if="message.pending" class="muted" role="status">{{ message.stage }}…</p>
+            <p v-if="message.content" class="message-content" v-html="formatAnswer(message.content)"></p>
+            <div v-if="message.incomplete && message.request" class="retry stack" role="alert">
+              <span>{{ message.stage }}。{{ message.content ? '上方仅为部分回答，尚未核验。' : '' }}</span>
+              <button v-if="!message.agent" type="button" class="btn btn-ghost btn-small"
+                :disabled="chat.streaming || !message.request.ids.every(id => papers.readyPapers.some(p => p.id === id))"
+                @click="following = true; chat.ask(message.request.question, message.request.ids, false)">
+                按原范围重试（{{ message.request.ids.length }} 篇）
+              </button>
+              <button v-else class="btn btn-ghost btn-small" type="button" :disabled="!!draft || chat.streaming"
+                @click="draft = message.request.question; chat.setAgentMode(true)">
+                恢复问题，核对已执行工具后再提交
+              </button>
+            </div>
+            <p v-else-if="message.role === 'assistant' && !message.pending && (!message.agent || message.citations.length)" class="faint" role="status">
               {{ message.model === 'extractive-fallback' ? '原文摘录' : (message.grounded ? '证据检查通过' : '证据检查未全部通过，请结合原文核对') }}
             </p>
             <div v-if="message.citations.length" class="citation-list">
@@ -150,13 +166,14 @@ function openCitation(citation: Citation, returnTo: string): void {
                 ? 'Agent 模式：可直接说「下载这篇 arXiv 论文」「帮我画个雷达图」…'
                 : '问一个具体问题，越具体越容易定位到原文…'
             "
-            @keydown.enter.exact.prevent="send"
+            aria-label="输入问题，Shift 加回车换行"
+            @keydown.enter.exact="onEnter"
           ></textarea>
           <div class="composer-row">
             <div class="mode-toggle" role="group" aria-label="回答模式">
               <button
                 class="mode-btn"
-                :class="{ active: !chat.agentMode }"
+                :aria-pressed="!chat.agentMode" :class="{ active: !chat.agentMode }"
                 type="button"
                 @click="chat.setAgentMode(false)"
               >
@@ -164,7 +181,7 @@ function openCitation(citation: Citation, returnTo: string): void {
               </button>
               <button
                 class="mode-btn"
-                :class="{ active: chat.agentMode }"
+                :aria-pressed="chat.agentMode" :class="{ active: chat.agentMode }"
                 type="button"
                 @click="chat.setAgentMode(true)"
               >
@@ -172,7 +189,7 @@ function openCitation(citation: Citation, returnTo: string): void {
               </button>
             </div>
             <span class="faint mono">
-              {{ selectedCount ? `检索 ${selectedCount} 篇` : '未选择论文时检索全部' }}
+              {{ selectedCount ? `检索 ${selectedCount} 篇` : chat.agentMode && !papers.readyPapers.length ? '仅使用工具' : '请先选择论文' }}
             </span>
             <button v-if="chat.streaming" class="btn btn-ghost" type="button" @click="chat.stop()">
               停止生成
@@ -181,13 +198,13 @@ function openCitation(citation: Citation, returnTo: string): void {
               v-else
               class="btn"
               type="submit"
-              :disabled="!draft.trim()"
+              :disabled="!canSend"
             >
               提问
             </button>
           </div>
         </form>
-        <p v-if="chat.error" class="error-line">{{ chat.error }}</p>
+
       </div>
     </div>
   </section>
@@ -196,11 +213,14 @@ function openCitation(citation: Citation, returnTo: string): void {
 <style scoped>
 .chat-layout {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
+  grid-template-columns: 272px minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
 
+.paper-picker summary::after { content: '展开'; font-size: 12px; color: var(--petrol); }
+.paper-picker[open] summary::after { content: '收起'; }
+.paper-picker summary { gap: 6px; }
 .paper-picker {
   position: sticky;
   top: 76px;
@@ -208,45 +228,9 @@ function openCitation(citation: Citation, returnTo: string): void {
   overflow: auto;
 }
 
-.picker-list {
-  padding: 6px 0;
-}
-
-.picker-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 12px;
-  border: none;
-  border-left: 2px solid transparent;
-  background: transparent;
-  color: var(--ink-2);
-  text-align: left;
-}
-
-.picker-item:hover {
-  background: var(--paper-2);
-}
-
-.picker-item.selected {
-  border-left-color: var(--oxblood);
-  background: rgba(122, 46, 53, 0.05);
-  color: var(--ink);
-}
-
-.picker-title {
-  overflow: hidden;
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.picker-empty {
-  padding: 12px;
-  font-size: 12px;
-  line-height: 1.6;
-}
+.retry { color: var(--oxblood); align-items: flex-start; font-size: 13px; gap: 6px; }
+.composer-row { flex-wrap: wrap; }
+.message { overflow-wrap: anywhere; }
 
 .chat-main {
   display: flex;
@@ -358,19 +342,16 @@ function openCitation(citation: Citation, returnTo: string): void {
   margin-top: 8px;
 }
 
-.error-line {
-  color: var(--oxblood);
-  font-size: 13px;
-}
 
 @media (max-width: 900px) {
+  .chat-empty { min-height: 150px; }
   .chat-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0,1fr);
   }
 
   .paper-picker {
     position: static;
-    max-height: 220px;
+    max-height: none;
   }
 }
 </style>
